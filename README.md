@@ -1,0 +1,31 @@
+# Watchlist dashboard
+
+Up to 10 US stocks with a suggested buy limit, stop, sell limit and position size, plus a 3-year backtest of the same rule.
+It reads prices from Yahoo Finance and contract data from usaspending.gov. It is read-only and cannot place orders.
+This is rules-based output, not financial advice.
+
+## Run it on your computer
+
+Needs Python 3.10 or newer.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/streamlit run app.py --server.address localhost
+```
+
+## Host it on Streamlit Community Cloud
+
+1. Go to https://share.streamlit.io, sign in with GitHub and choose **Create app**.
+2. Pick this repository, with `app.py` as the main file.
+3. Under **Advanced settings → Secrets**, add your free Financial Modeling Prep key: `FMP_API_KEY = "your key"`.
+
+The app refreshes its own data when someone opens it, at most once an hour. Nothing else needs to run.
+
+## Change it
+
+- `watchlist.csv`: your tickers
+- `rules.py`: the trading rule, position size and backtest
+- `.fmp_key`: your Financial Modeling Prep key when running locally (never committed)
+
+`skills/` contains MIT-licensed code by TraderMonty and Jake Schincariol. See `skills/licenses`.
