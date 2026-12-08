@@ -44,3 +44,18 @@ def test_fills_are_on_the_bar():
 def test_company_names():
     assert contracts.norm("THE BOEING COMPANY") == contracts.norm("Boeing Company (The)")
     assert contracts.norm("LOCKHEED MARTIN CORP") == contracts.norm("Lockheed Martin Corporation")
+
+
+def test_implied_vol_round_trip():
+    import options
+    price = options.BS(100, 95, 30 / 365, 0.04, 0.45).put_price()
+    assert abs(options.implied_vol("put", price, 100, 95, 30 / 365, 0.04) - 0.45) < 1e-4
+
+
+def test_expiry_ends_before_results():
+    import datetime as d
+    import options
+    today = d.date(2026, 12, 7)
+    dates = ["2026-12-18", "2027-01-08", "2027-01-15", "2027-02-19"]
+    assert options.expiry(dates, d.date(2027, 2, 4), today) == d.date(2027, 1, 8)
+    assert options.expiry(dates, d.date(2027, 1, 5), today) is None

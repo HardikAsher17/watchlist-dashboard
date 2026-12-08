@@ -1,6 +1,7 @@
 # Watchlist dashboard
 
 Up to 10 US stocks with a suggested buy limit, stop, sell limit and position size, plus a 3-year backtest of the same rule.
+An Options tab suggests selling a put at the buy limit and a call at the sell limit, priced from Yahoo's option chains.
 It reads prices from Yahoo Finance and contract data from usaspending.gov. It is read-only and cannot place orders.
 This is rules-based output, not financial advice.
 

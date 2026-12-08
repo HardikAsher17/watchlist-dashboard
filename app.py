@@ -12,21 +12,22 @@ from plotly.subplots import make_subplots
 import contracts
 import info
 import market
+import options
 import report
 import rules
 
 REFRESH = 900  # seconds
 st.set_page_config("Watchlist", layout="wide")
 st.html("""<style>
-.st-key-narrow, .st-key-narrow_news {display: none}
+.st-key-narrow, .st-key-narrow_news, .st-key-narrow_put, .st-key-narrow_call {display: none}
 .card {border: 1px solid #8884; border-radius: 10px; padding: 12px 14px; margin-bottom: 10px}
 .card .top {display: flex; justify-content: space-between; font-size: 1.15rem; font-weight: 600}
 .card .grid {display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0}
 .card span {display: block; font-size: .75rem; opacity: .7}
 .card .more {font-size: .85rem; opacity: .8}
 @media (max-width: 640px) {
-  .st-key-wide, .st-key-wide_news {display: none}
-  .st-key-narrow, .st-key-narrow_news {display: block}
+  .st-key-wide, .st-key-wide_news, .st-key-wide_put, .st-key-wide_call {display: none}
+  .st-key-narrow, .st-key-narrow_news, .st-key-narrow_put, .st-key-narrow_call {display: block}
   .stMainBlockContainer {padding: 3.5rem 1rem 2rem}
   h1 {font-size: 1.7rem !important}
 }
@@ -137,7 +138,7 @@ def chart(df, L):
 st.title("Stocks to buy on a limit")
 st.caption(f"Updated {dt.datetime.now(ZoneInfo(st.context.timezone or 'America/New_York')):%-I:%M %p}, refreshes every 15 minutes. Levels use closes through "
            f"{max(p.index[-1] for p in prices.values()):%B %d, %Y}. " + report.NOTE)
-today, detail, gov = st.tabs(["Today's 10", "Ticker detail", "Government contracts"])
+today, detail, opts, gov = st.tabs(["Today's 10", "Ticker detail", "Options", "Government contracts"])
 
 with today:
     m = market.load()
@@ -167,6 +168,60 @@ with today:
         st.caption("Headlines don't change the list. Read the story before you buy, especially anything marked legal, risk, people or earnings.")
     else:
         st.write("No headlines in the last 7 days.")
+
+
+@st.cache_data(ttl=REFRESH, show_spinner="Getting option prices")
+def option_ideas(t, buy, sell, live, results, account, max_pos):
+    return options.ideas(t, {"buy": buy, "sell": sell, "live": live, "results": results},
+                         {"account": account, "max_position_pct": max_pos}, options.rate())
+
+
+OPT_MONEY = {c: st.column_config.NumberColumn(format="$%.2f") for c in ("Strike", "Premium", "Net buy price")}
+OPT_MONEY |= {c: st.column_config.NumberColumn(format="$%,.0f") for c in ("You get", "Cash held", "100 shares cost", "Gain if called")}
+OPT_PCT = {c: st.column_config.NumberColumn(format="%.0f%%") for c in
+           ("Chance of buying %", "Chance called away %", "Yearly return %", "Volatility %")}
+
+
+def opt_cards(O, side):
+    def card(t, o):
+        q = o[side]
+        if side == "put":
+            body = (f"Sell the ${q['strike']:g} put, expires {o['expiry']:%b %-d}. You get ${q['income']:,.0f}; "
+                    f"${q['collateral']:,.0f} held. If assigned you pay ${q['net_buy']:,.2f} a share. "
+                    f"Chance of buying {q['chance']:.0%}.")
+        else:
+            body = (f"Sell the ${q['strike']:g} call, expires {o['expiry']:%b %-d}. You get ${q['income']:,.0f}. "
+                    f"Gain if called ${q['if_called']:,.0f}. Chance called away {q['chance']:.0%}.")
+        flag = options.note(q)
+        return (f"<div class='card'><div class='top'><div>{t}</div><div>${q['price']:,.2f}</div></div>"
+                f"<div class='more'>{body}{' · ' + flag if flag else ''}{'' if q['fits'] else ' · over your position limit'}</div></div>")
+    st.html("".join(card(t, o) for t, o in O.items() if side in o))
+
+
+with opts:
+    st.write("Two ways to use options with today's levels. **Sell a put** at or below the buy limit: you're paid now, and if the price "
+             "falls to the strike you buy 100 shares at it. **Sell a call** at or above the sell limit on 100 shares you own: you're paid "
+             "now, and if the price rises past the strike your shares are sold at it.")
+    O = {t: option_ideas(t, L["buy"], L["sell"], L["live"], L.get("results"), s["account"], s["max_position_pct"]) for t, L in P.items()}
+    for side, title, tbl in (("put", "Sell a put (cash-secured)", options.puts_table), ("call", "Sell a call (covered)", options.calls_table)):
+        st.subheader(title)
+        df = tbl(O)
+        if df.empty:
+            st.write("None available.")
+            continue
+        with st.container(key=f"wide_{side}"):
+            st.dataframe(df, hide_index=True, width="stretch", column_config={**OPT_MONEY, **OPT_PCT})
+        with st.container(key=f"narrow_{side}"):
+            opt_cards(O, side)
+    for t, o in O.items():
+        if "why" in o:
+            st.caption(f"No idea for {t}: {o['why']}.")
+    st.caption("Expiries are 3 to 8 weeks out and end before the next results date. One contract is 100 shares, so a put needs cash "
+               "for 100 shares and a call needs 100 shares you own. Chances come from Black-Scholes and the option's own price; they "
+               "assume no early assignment or dividends, and are estimates, not odds. Outside market hours the premium is the last "
+               "trade, which may be out of date: check the live bid before selling. Your broker must approve you for options.")
+    with st.expander("How each number is worked out"):
+        st.dataframe(pd.DataFrame(options.FORMULAS, columns=["Number", "Formula", "Note"]), hide_index=True, width="stretch")
 
 with gov:
     if con is not None:
