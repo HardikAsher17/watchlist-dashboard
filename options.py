@@ -76,7 +76,11 @@ def ideas(t, L, s, r):
     exp = expiry(dates, L.get("results"))
     if exp is None:
         return {"why": "no expiry 3–8 weeks out before the next results"}
-    chain, S = k.option_chain(str(exp)), L["live"]
+    try:
+        chain = k.option_chain(str(exp))
+    except Exception:
+        return {"why": "Yahoo didn't return option prices"}
+    S = L["live"]
     days = (exp - dt.date.today()).days
     T = days / 365
     out = {"expiry": exp, "days": days}

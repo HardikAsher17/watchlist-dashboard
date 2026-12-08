@@ -158,7 +158,7 @@ def main():
         raise RuntimeError("no price data")
     missing = [t for t in wl if t not in prices]
     picks, skipped = choose(wl, con, scr["tickers"], prices, s)
-    news = [h for t in picks for h in info.headlines(t)]
+    news = [h for t, L in picks.items() for h in info.headlines(t, L.get("name"))]
 
     f = DATA / "history.json"
     hist = json.loads(f.read_text()) if f.exists() else {}

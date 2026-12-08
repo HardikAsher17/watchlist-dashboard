@@ -155,7 +155,7 @@ with today:
     for t, why in skipped.items():
         st.caption(f"Left out {t}: {why}.")
     st.caption(report.ODDS)
-    news = [h for t in P for h in headlines(t)]
+    news = [h for t, L in P.items() for h in headlines(t, L.get("name"))]
     st.subheader("Latest headlines")
     if news:
         with st.container(key="wide_news"):
@@ -226,7 +226,7 @@ with opts:
 with gov:
     if con is not None:
         a, mid, z = contracts.windows(pd.Timestamp(as_of).date())
-        st.write(f"Contract dollars from usaspending.gov, scanned {as_of}. Latest year is {mid:%b %Y} to {z - pd.Timedelta(days=1):%b %Y}, "
+        st.write(f"Contract dollars from usaspending.gov, scanned {as_of}. Latest year is {mid:%b %Y} to {z - dt.timedelta(days=1):%b %Y}, "
                  "because defense contracts are published about 90 days late.")
         st.caption("Contracts / revenue = latest year of contracts ÷ annual revenue. Growth / revenue = (latest year − prior year) ÷ annual revenue. "
                    "A candidate has contracts of at least 5% of revenue and positive growth. Growth is blank when the prior year looks "
