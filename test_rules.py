@@ -59,3 +59,37 @@ def test_expiry_ends_before_results():
     dates = ["2026-12-18", "2027-01-08", "2027-01-15", "2027-02-19"]
     assert options.expiry(dates, d.date(2027, 2, 4), today) == d.date(2027, 1, 8)
     assert options.expiry(dates, d.date(2027, 1, 5), today) is None
+
+
+def test_holding_verdicts():
+    import advice
+    df = rules.indicators(prices())
+    row, L = df.iloc[-1], rules.levels(df.iloc[-1], S)
+    trail = df.Close.iloc[-20:].max() - 2 * row.ATR
+    assert advice.holding(df, trail - 0.01, L, S)[0] == "SELL"
+    top = max(L["sell"], trail, row.SMA50, row.SMA200)
+    assert advice.holding(df, top + 0.01, L, S)[0] == "TRIM"
+    assert advice.holding(df, top + 0.01, {**L, "sell": top + 1}, S)[0] == "HOLD"
+    low = df.assign(SMA50=1e6, SMA200=1e6)
+    assert advice.holding(low, trail + 0.01, L, S)[0] == "SELL"
+
+
+def test_buy_checks_block_on_each_rule():
+    import datetime as d
+    import advice
+    L = {"uptrend": True, "close": 100, "buy": 98, "stop": 90, "sell": 114, "shares": 5}
+    bt, ok, day = {"return": 5, "trades": 9}, {"verdict": "new entry allowed"}, d.date(2026, 12, 7)
+    failed = lambda L=L, live=100, bt=bt, res=None, m=ok: [n for n, p, _ in advice.buy_checks(L, live, bt, res, m, S, day) if not p]
+    assert failed() == []
+    assert failed(res=d.date(2026, 12, 14)) == ["No results soon"] and failed(res=d.date(2026, 12, 15)) == []
+    assert failed(m={"verdict": "reduce only"}) == failed(m=None) == ["Market allows new buys"]
+    assert failed(live=89) == ["Above the stop"] and failed(bt={"return": 0, "trades": 0}) == ["Rule made money"]
+    assert failed(L=None) == ["Stop price"]
+
+
+def test_tax_note():
+    import datetime as d
+    import advice
+    n = advice.tax_note(10, 5, 1000, d.date(2026, 12, 4))
+    assert "$5,000 loss" in n and "$660" in n and "carries forward" in n and "January 4, 2027" in n
+    assert advice.tax_note(5, 10, 100) is None

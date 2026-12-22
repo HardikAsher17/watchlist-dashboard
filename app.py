@@ -1,5 +1,6 @@
 """Watchlist dashboard. Read-only: it has no broker connection and cannot place orders."""
 import datetime as dt
+import re
 import time
 from html import escape
 from zoneinfo import ZoneInfo
@@ -9,6 +10,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
+import advice
 import contracts
 import info
 import market
@@ -52,7 +54,8 @@ with st.sidebar:
         if local:
             rules.save_settings(s)
         else:
-            st.query_params.from_dict({k: v for k, v in s.items() if v != rules.DEFAULTS[k]})
+            keep = {k: v for k, v in st.query_params.items() if k not in rules.DEFAULTS}  # the Search tab's entries
+            st.query_params.from_dict(keep | {k: v for k, v in s.items() if v != rules.DEFAULTS[k]})
     st.caption("Edit watchlist.csv to change tickers." + ("" if local else " Bookmark this page to keep your settings."))
 
 
@@ -113,7 +116,7 @@ def cards(picks):
     st.html("".join(card(t, L) for t, L in picks.items()))
 
 
-def chart(df, L):
+def chart(df, lines, key):
     dark = st.context.theme.type == "dark"
     ink, muted, grid, bg = ("#efefef", "#9c9c9c", "#333333", "#191919") if dark else ("#191919", "#666666", "#e6e6e6", "#ffffff")
     colors = ("#338ced", "#e76624", "#00a888") if dark else ("#257de0", "#f47230", "#00b894")
@@ -124,7 +127,7 @@ def chart(df, L):
         fig.add_scatter(x=d.index, y=d[col], name=name, line=dict(color=c, width=2), hovertemplate="$%{y:.2f}", row=1, col=1)
     fig.add_scatter(x=d.index, y=d.ATR, name="ATR", line=dict(color=muted, width=2), showlegend=False,
                     hovertemplate="$%{y:.2f}", row=2, col=1)
-    for label, v in (("Sell limit", L["sell"]), ("Buy limit", L["buy"]), ("Stop", L["stop"])):
+    for label, v in lines:
         fig.add_hline(y=v, line=dict(color=muted, width=1, dash="dash"), row=1, col=1)
         fig.add_annotation(x=0.01, xref="paper", y=v, yref="y", text=f"{label} ${v:,.2f}", showarrow=False,
                            xanchor="left", font=dict(color=ink, size=12), bgcolor=bg)
@@ -132,13 +135,47 @@ def chart(df, L):
                       margin=dict(l=45, r=10, t=95, b=35), legend=dict(orientation="h", y=1.08, yanchor="bottom", x=0), dragmode=False)
     fig.update_xaxes(gridcolor=grid, showgrid=False)
     fig.update_yaxes(gridcolor=grid, zeroline=False, tickprefix="$")
-    st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False})
+    st.plotly_chart(fig, width="stretch", theme=None, config={"displayModeBar": False}, key=key)
+
+
+def levels_on(L):
+    return [("Sell limit", L["sell"]), ("Buy limit", L["buy"]), ("Stop", L["stop"])]
+
+
+def metrics(items):
+    with st.container(horizontal=True):
+        for k, v in items:
+            st.metric(k, v, width="content")
+
+
+def formula_table(rows):
+    st.subheader("How each number is calculated")
+    st.table(pd.DataFrame(rows, columns=["Number", "Value", "Formula", "Today's numbers"]).set_index("Number"))
+
+
+def backtest_tables(b):
+    st.subheader(f"Same rule over the last {rules.BACKTEST_YEARS} years")
+    e = b["eval"]
+    n = b["trades"]
+    res = [
+        ("Win rate", f"{b['win_rate']:.0f}%" if n else "n/a", "winning trades ÷ closed trades", f"{b['wins']} ÷ {n}"),
+        ("Max drawdown", f"{b['max_dd']:.1f}%", "largest fall in account value from its previous high", f"holding the stock instead: {b['hold_dd']:.1f}%"),
+        ("Account return", f"{b['return']:.1f}%", "final account value ÷ starting value − 1", f"holding the stock instead: {b['hold_return']:.1f}%"),
+        ("Average per trade", f"{e['expectancy']:.2f}%", "win rate × average win − loss rate × average loss", f"over {n} trades"),
+        ("backtest-expert verdict", e["decision"], "that skill's pass/fail gates", ", ".join(e["blocking_reasons"]).replace("_", " ") or "no gate failed"),
+    ]
+    st.table(pd.DataFrame(res, columns=["Result", "Value", "Formula", "Detail"]).set_index("Result"))
+    st.caption("Each day's order uses only the previous day's close. A fill needs the price to trade below the limit. Every fill is "
+               "0.10% worse than quoted. If stop and target are hit on the same day, it counts as a stop. Dividends are left out. "
+               "The test allows fractional shares, and only part of the account is invested, so compare returns with that in mind.")
+    with st.expander(f"All {n} trades"):
+        st.dataframe(b["log"], hide_index=True, width="stretch")
 
 
 st.title("Stocks to buy on a limit")
 st.caption(f"Updated {dt.datetime.now(ZoneInfo(st.context.timezone or 'America/New_York')):%-I:%M %p}, refreshes every 15 minutes. Levels use closes through "
            f"{max(p.index[-1] for p in prices.values()):%B %d, %Y}. " + report.NOTE)
-today, detail, opts, gov = st.tabs(["Today's 10", "Ticker detail", "Options", "Government contracts"])
+today, find, detail, opts, gov = st.tabs(["Today's 10", "Search", "Ticker detail", "Options", "Government contracts"])
 
 with today:
     m = market.load()
@@ -239,6 +276,81 @@ with gov:
         st.dataframe(g, hide_index=True, width="stretch", column_config={**PCT, **{c: st.column_config.NumberColumn(format="%,.0f")
                      for c in ("Latest year ($M)", "Prior year ($M)")}})
 
+def search():
+    q = st.query_params
+    a, b, c = st.columns(3)
+    # The link only fills each box the first time. Passing it as the default would reset the box after every edit.
+    st.session_state.setdefault("search", q.get("t", ""))
+    t = a.text_input("Ticker", key="search", placeholder="For example, AAPL").strip().upper().replace(".", "-")
+    if not t:
+        st.write("Type any US ticker to see BUY or WAIT. If you own it, add what you paid to see HOLD, TRIM or SELL.")
+        return
+    if not re.fullmatch(r"[A-Z][A-Z0-9-]{0,9}", t):
+        st.error("That isn't a US ticker. Use the symbol, such as AAPL, not the company name.")
+        return
+
+    def linked(k):  # what the link says you paid belongs to one ticker only
+        try:
+            return max(float(q[k]), 0.0001) if q.get("t") == t and k in q else None
+        except ValueError:
+            return None
+    for k in ("cost", "shares"):
+        st.session_state.setdefault(f"{k}_{t}", linked(k))
+    cost = b.number_input("What you paid per share ($), if you own it", 0.0001, value=None, format="%.2f", key=f"cost_{t}")
+    shares = c.number_input("Shares you own (optional)", 0.0001, value=None, format="%g", key=f"shares_{t}")
+    for k, v in (("t", t), ("cost", cost), ("shares", shares)):
+        if v is None:
+            q.pop(k, None)
+        elif q.get(k) != str(v):
+            q[k] = str(v)
+
+    df = prices[t] if t in prices else fetch([t]).get(t)
+    if df is None:
+        st.error(f"No prices for {t}, or under 200 days of them. Check the symbol.")
+        return
+    live, L, f = df.attrs["live"], report.plan([t], {t: df}, s).get(t), facts(t)
+    test = rules.backtest(df, s)
+    st.subheader(f"{f['name'] or t} ({t})")
+    if cost:
+        verdict, why, trail = advice.holding(df, live, L, s)
+        {"SELL": st.error, "TRIM": st.warning, "HOLD": st.success}[verdict](f"**{verdict}**: {why}.".replace("$", "\\$"))
+        gain = f"{(live / cost - 1) * 100:+.1f}%"
+        if shares:
+            gain = f"{'-' if live < cost else '+'}${abs(live - cost) * shares:,.0f} ({gain})"
+        metrics([("Price now", f"${live:,.2f}"), ("You paid", f"${cost:,.2f}"), ("Gain or loss", gain), ("Trailing stop", f"${trail:,.2f}")]
+                + ([("Sell limit", f"${L['sell']:,.2f}")] if L else []))
+        if f["results"]:
+            st.write(f"Next results: {f['results']:%B %-d, %Y}. The price can jump past your stop that day.")
+        st.caption(advice.RECORD)
+        note = advice.tax_note(cost, live, shares)
+        if note:
+            st.info(note.replace("$", "\\$"))
+        st.caption("What you paid doesn't change the verdict, only your gain or loss and the tax note. It's kept in this page's link, "
+                   "not in a file, so remove it before you share the link.")
+        chart(df, [("You paid", cost), ("Trailing stop", trail)] + ([("Sell limit", L["sell"])] if L else []), f"search_{t}")
+        formula_table(advice.holding_formulas(df, live, L, s, trail))
+        return
+    checks = advice.buy_checks(L, live, test, f["results"], market.load(), s)
+    failed = [n for n, ok, _ in checks if not ok]
+    if failed:
+        st.warning(f"**WAIT**: {len(failed)} of {len(checks)} checks failed ({', '.join(failed).lower()}).")
+    else:
+        st.success(f"**BUY** on a limit of \\${L['buy']:,.2f}, up to {L['shares']} shares. All {len(checks)} checks passed.")
+    if L:
+        metrics([("Price now", f"${live:,.2f}"), ("Buy limit", f"${L['buy']:,.2f}"), ("Sell limit", f"${L['sell']:,.2f}"),
+                 ("Stop", f"${L['stop']:,.2f}"), ("Shares", str(L["shares"]))])
+    st.table(pd.DataFrame([(n, "Pass" if ok else "Fail", d.replace("$", "\\$")) for n, ok, d in checks],
+                          columns=["Check", "Result", "Detail"]).set_index("Check"))
+    st.caption("Today's 10 uses the same checks, except that a weak market shows as a warning there and as WAIT here.")
+    chart(df, levels_on(L) if L else [], f"search_{t}")
+    if L:
+        formula_table(rules.formulas(df.iloc[-1], L, s))
+    backtest_tables(test)
+
+
+with find:
+    search()
+
 with detail:
     if not P:
         st.write("Nothing to show.")
@@ -246,28 +358,8 @@ with detail:
     t = st.selectbox("Ticker", list(P))
     L, df = P[t], prices[t]
     st.caption(f"Next results: {L['results'] or 'date unknown'}. Review the trade before then.")
-    with st.container(horizontal=True):
-        for k, v in [("Price now", f"${L['live']:,.2f}"), ("Buy limit", f"${L['buy']:,.2f}"), ("Sell limit", f"${L['sell']:,.2f}"),
-                               ("Stop", f"${L['stop']:,.2f}"), ("Shares", str(L["shares"]))]:
-            st.metric(k, v, width="content")
-    chart(df, L)
-    st.subheader("How each number is calculated")
-    st.table(pd.DataFrame(rules.formulas(df.iloc[-1], L, s), columns=["Number", "Value", "Formula", "Today's numbers"]).set_index("Number"))
-
-    st.subheader(f"Same rule over the last {rules.BACKTEST_YEARS} years")
-    b = L["backtest"]
-    e = b["eval"]
-    n = b["trades"]
-    res = [
-        ("Win rate", f"{b['win_rate']:.0f}%" if n else "n/a", "winning trades ÷ closed trades", f"{b['wins']} ÷ {n}"),
-        ("Max drawdown", f"{b['max_dd']:.1f}%", "largest fall in account value from its previous high", f"holding the stock instead: {b['hold_dd']:.1f}%"),
-        ("Account return", f"{b['return']:.1f}%", "final account value ÷ starting value − 1", f"holding the stock instead: {b['hold_return']:.1f}%"),
-        ("Average per trade", f"{e['expectancy']:.2f}%", "win rate × average win − loss rate × average loss", f"over {n} trades"),
-        ("backtest-expert verdict", e["decision"], "that skill's pass/fail gates", ", ".join(e["blocking_reasons"]).replace("_", " ") or "no gate failed"),
-    ]
-    st.table(pd.DataFrame(res, columns=["Result", "Value", "Formula", "Detail"]).set_index("Result"))
-    st.caption("Each day's order uses only the previous day's close. A fill needs the price to trade below the limit. Every fill is "
-               "0.10% worse than quoted. If stop and target are hit on the same day, it counts as a stop. Dividends are left out. "
-               "The test allows fractional shares, and only part of the account is invested, so compare returns with that in mind.")
-    with st.expander(f"All {n} trades"):
-        st.dataframe(b["log"], hide_index=True, width="stretch")
+    metrics([("Price now", f"${L['live']:,.2f}"), ("Buy limit", f"${L['buy']:,.2f}"), ("Sell limit", f"${L['sell']:,.2f}"),
+             ("Stop", f"${L['stop']:,.2f}"), ("Shares", str(L["shares"]))])
+    chart(df, levels_on(L), f"detail_{t}")
+    formula_table(rules.formulas(df.iloc[-1], L, s))
+    backtest_tables(L["backtest"])

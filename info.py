@@ -3,6 +3,7 @@ import datetime as dt
 import functools
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
@@ -19,21 +20,28 @@ def fmp_key():
     return f.read_text().strip() if f.exists() else os.environ.get("FMP_API_KEY")
 
 
-@functools.lru_cache(maxsize=8)
-def nasdaq_calendar(start, days=14):
-    """{ticker: results date} for the next few weekdays from Nasdaq's public calendar. Lists confirmed dates only."""
+def nasdaq_day(d):
+    """Tickers reporting on one day. Empty if Nasdaq fails or takes too long."""
+    try:
+        r = requests.get("https://api.nasdaq.com/api/calendar/earnings", params={"date": d.isoformat()},
+                         headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"}, timeout=6)
+        return [row["symbol"] for row in (r.json().get("data") or {}).get("rows") or []]
+    except Exception:
+        return []
+
+
+@functools.lru_cache(maxsize=2)
+def nasdaq_calendar(start, hour=0, days=14):
+    """{ticker: results date} for the next two weeks from Nasdaq's public calendar. Lists confirmed dates only.
+
+    The days are fetched together so a slow Nasdaq can't hold up the page. `hour` makes a failed day retry an hour later.
+    """
+    dates = [d for d in (start + dt.timedelta(days=i) for i in range(days + 1)) if d.weekday() < 5]
     out = {}
-    for i in range(days + 1):
-        d = start + dt.timedelta(days=i)
-        if d.weekday() > 4:
-            continue
-        try:
-            r = requests.get("https://api.nasdaq.com/api/calendar/earnings", params={"date": d.isoformat()},
-                             headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"}, timeout=20)
-            for row in (r.json().get("data") or {}).get("rows") or []:
-                out.setdefault(row["symbol"], d)
-        except Exception:
-            pass
+    with ThreadPoolExecutor(len(dates)) as pool:
+        for d, tickers in zip(dates, pool.map(nasdaq_day, dates)):
+            for t in tickers:
+                out.setdefault(t, d)
     return out
 
 
@@ -62,7 +70,7 @@ def facts(t):
     except Exception:
         pass
     if out["results"] is None:
-        out["results"] = nasdaq_calendar(dt.date.today()).get(t)
+        out["results"] = nasdaq_calendar(dt.date.today(), dt.datetime.now().hour).get(t)
     if not out["sector"] or not out["name"]:
         p = profile(t)
         out["sector"], out["name"] = out["sector"] or p.get("sector"), out["name"] or p.get("companyName")
