@@ -1,2 +1,21 @@
 [browser]
 gatherUsageStats = false
+
+[theme]
+baseRadius = "14px"
+buttonRadius = "full"
+
+[theme.light]
+primaryColor = "#0b7a6b"
+backgroundColor = "#f6faf9"
+secondaryBackgroundColor = "#e6f0ee"
+textColor = "#14211f"
+borderColor = "#cfdedb"
+yellowTextColor = "#614700"
+
+[theme.dark]
+primaryColor = "#35c2ac"
+backgroundColor = "#0d1620"
+secondaryBackgroundColor = "#182632"
+textColor = "#e9f1f0"
+borderColor = "#2a3b49"

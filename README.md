@@ -28,6 +28,7 @@ The app refreshes its own data when someone opens it, at most once an hour. Noth
 
 - `watchlist.csv`: your tickers
 - `rules.py`: the trading rule, position size and backtest
+- `ui.py` and `.streamlit/config.toml`: colors and layout
 - `advice.py`: the Search tab's rules
 - `.fmp_key`: your Financial Modeling Prep key when running locally (never committed)
 

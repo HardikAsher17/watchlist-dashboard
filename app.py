@@ -17,23 +17,12 @@ import market
 import options
 import report
 import rules
+import ui
 
 REFRESH = 900  # seconds
 st.set_page_config("Watchlist", layout="wide")
-st.html("""<style>
-.st-key-narrow, .st-key-narrow_news, .st-key-narrow_put, .st-key-narrow_call {display: none}
-.card {border: 1px solid #8884; border-radius: 10px; padding: 12px 14px; margin-bottom: 10px}
-.card .top {display: flex; justify-content: space-between; font-size: 1.15rem; font-weight: 600}
-.card .grid {display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0}
-.card span {display: block; font-size: .75rem; opacity: .7}
-.card .more {font-size: .85rem; opacity: .8}
-@media (max-width: 640px) {
-  .st-key-wide, .st-key-wide_news, .st-key-wide_put, .st-key-wide_call {display: none}
-  .st-key-narrow, .st-key-narrow_news, .st-key-narrow_put, .st-key-narrow_call {display: block}
-  .stMainBlockContainer {padding: 3.5rem 1rem 2rem}
-  h1 {font-size: 1.7rem !important}
-}
-</style>""")
+dark = st.context.theme.type == "dark"
+st.html(ui.css(dark))
 # On your own computer the settings are saved to a file. On a hosted copy they live in each visitor's own link.
 local = (st.context.headers.get("Host") or "localhost").split(":")[0] in ("localhost", "127.0.0.1")
 saved = rules.load_settings()
@@ -104,26 +93,46 @@ def show(df):
     st.dataframe(df, hide_index=True, width="stretch", column_config={**MONEY, **PCT})
 
 
+@st.dialog("Stock details", width="large")
+def details(t):
+    L = P[t]
+    st.subheader(f"{L.get('name') or t} ({t})")
+    level_metrics(L, "dialog")
+    chart(prices[t], levels_on(L), f"dialog_{t}")
+    st.caption(f"Next results: {L['results'] or 'date unknown'}. The Ticker detail tab has the formulas and the backtest.")
+
+
 def cards(picks):
-    """The same list as the table, one card per stock, for phones."""
-    def card(t, L):
-        cells = "".join(f"<div><span>{k}</span>{v}</div>" for k, v in (
-            ("Buy", f"${L['buy']:,.2f}"), ("Stop", f"${L['stop']:,.2f}"), ("Sell", f"${L['sell']:,.2f}"), ("Shares", L["shares"])))
-        when = f"{L['results']:%b %-d}" if L["results"] else "unknown"
-        return (f"<div class='card'><div class='top'><div>{t}</div><div>${L['live']:,.2f}</div></div><div class='grid'>{cells}</div>"
-                f"<div class='more'>Target +{rules.target_pct(L):.0f}% · Results {when} · Backtest {L['backtest']['return']:+.1f}%, "
-                f"{L['backtest']['win_rate']:.0f}% wins</div></div>")
-    st.html("".join(card(t, L) for t, L in picks.items()))
+    with st.container(key="cardgrid"):
+        for t, L in picks.items():
+            with st.container(border=True, key=f"card_{t}"):
+                st.html(ui.stock_card(t, L, rules.target_pct(L)))
+                if st.button("Chart and details", key=f"open_{t}", width="stretch"):
+                    details(t)
+
+
+SORTS = {
+    "The list's own order": None,
+    "Closest to the buy limit": lambda L: abs(L["live"] / L["buy"] - 1),
+    "Biggest target": lambda L: -rules.target_pct(L),
+    "Best backtest return": lambda L: -L["backtest"]["return"],
+    "Soonest results": lambda L: L["results"] or dt.date.max,
+}
+RANGES = {"3M": 63, "6M": 126, "1Y": 252, "3Y": 756}
 
 
 def chart(df, lines, key):
-    dark = st.context.theme.type == "dark"
-    ink, muted, grid, bg = ("#efefef", "#9c9c9c", "#333333", "#191919") if dark else ("#191919", "#666666", "#e6e6e6", "#ffffff")
+    with st.container(horizontal=True, horizontal_alignment="distribute"):
+        span = st.segmented_control("Time range", list(RANGES), default="1Y", required=True, key=f"range_{key}")
+        shown = st.pills("Moving averages", [20, 50, 200], selection_mode="multi", default=[20, 50, 200],
+                         format_func=lambda n: f"{n}-day", key=f"averages_{key}")
+    c = ui.DARK if dark else ui.LIGHT
+    ink, muted, grid, bg = c["ink"], c["soft"], c["track"], c["surface"]
     colors = ("#338ced", "#e76624", "#00a888") if dark else ("#257de0", "#f47230", "#00b894")
-    d = df.iloc[-252:]
+    d = df.iloc[-RANGES[span]:]
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.78, 0.22], vertical_spacing=0.06,
                         subplot_titles=("Price and moving averages", "ATR (14 days, $)"))
-    for name, col, c in [("Close", "Close", ink)] + [(f"{n}-day average", f"SMA{n}", k) for n, k in zip((20, 50, 200), colors)]:
+    for name, col, c in [("Close", "Close", ink)] + [(f"{n}-day average", f"SMA{n}", k) for n, k in zip((20, 50, 200), colors) if n in shown]:
         fig.add_scatter(x=d.index, y=d[col], name=name, line=dict(color=c, width=2), hovertemplate="$%{y:.2f}", row=1, col=1)
     fig.add_scatter(x=d.index, y=d.ATR, name="ATR", line=dict(color=muted, width=2), showlegend=False,
                     hovertemplate="$%{y:.2f}", row=2, col=1)
@@ -142,10 +151,15 @@ def levels_on(L):
     return [("Sell limit", L["sell"]), ("Buy limit", L["buy"]), ("Stop", L["stop"])]
 
 
-def metrics(items):
-    with st.container(horizontal=True):
+def level_metrics(L, key):
+    metrics([("Price now", f"${L['live']:,.2f}"), ("Buy limit", f"${L['buy']:,.2f}"), ("Sell limit", f"${L['sell']:,.2f}"),
+             ("Stop", f"${L['stop']:,.2f}"), ("Shares", str(L["shares"]))], key)
+
+
+def metrics(items, key):
+    with st.container(horizontal=True, key=f"metrics_{key}"):
         for k, v in items:
-            st.metric(k, v, width="content")
+            st.metric(k, v, width="content", border=True)
 
 
 def formula_table(rows):
@@ -172,19 +186,55 @@ def backtest_tables(b):
         st.dataframe(b["log"], hide_index=True, width="stretch")
 
 
-st.title("Stocks to buy on a limit")
-st.caption(f"Updated {dt.datetime.now(ZoneInfo(st.context.timezone or 'America/New_York')):%-I:%M %p}, refreshes every 15 minutes. Levels use closes through "
-           f"{max(p.index[-1] for p in prices.values()):%B %d, %Y}. " + report.NOTE)
-today, find, detail, opts, gov = st.tabs(["Today's 10", "Search", "Ticker detail", "Options", "Government contracts"])
+m = market.load()
+head = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", key="head")
+head.title("Stocks to buy on a limit")
+with head.popover("Menu", icon=":material/menu:"):
+    if st.button("Refresh prices", icon=":material/refresh:", width="stretch"):
+        fetch.clear()
+        st.rerun()
+    if P:
+        st.download_button("Download today's list", report.table(P).to_csv(index=False), f"watchlist-{dt.date.today()}.csv", "text/csv",
+                           icon=":material/download:", width="stretch")
+    st.caption("Risk settings are in the sidebar. Open it with the arrow at the top left.")
+if m:
+    st.html(ui.tiles([
+        ("Market check", m["verdict"].capitalize(), f"{m['confidence']} confidence, {m['date']}"),
+        ("Most to hold in stocks", f"{m['ceiling']}%", f"${s['account'] * m['ceiling'] / 100:,.0f} of your account", m["ceiling"]),
+        ("Market breadth", f"{m['breadth']:.0f} of 100", "how many stocks are taking part", m["breadth"]),
+        ("Uptrend score", f"{m['uptrend']:.0f} of 100", "how healthy the uptrends are", m["uptrend"]),
+    ]))
+st.caption(f"Updated {dt.datetime.now(ZoneInfo(st.context.timezone or 'America/New_York')):%-I:%M %p}, refreshes every 15 minutes. "
+           f"Levels use closes through {max(p.index[-1] for p in prices.values()):%B %-d, %Y}.")
+TABS = ["Today's 10", "Search", "Ticker detail", "Options", "Government contracts"]
+# A saved link with a ticker opens on Search. Decided once, or the tab would jump while you use the page.
+first = st.session_state.setdefault("first_tab", "Search" if "t" in st.query_params else TABS[0])
+today, find, detail, opts, gov = st.tabs(TABS, default=first)
+st.caption(report.NOTE)  # below every tab
 
 with today:
-    m = market.load()
-    (st.info if m and m["verdict"] == "new entry allowed" else st.warning)(market.summary(m, s).replace("$", "\\$"))
+    if m:
+        extra = f" The limit is stricter than usual because {len(m['missing'])} of its inputs weren't available." if m["missing"] else ""
+        (st.info if m["verdict"] == "new entry allowed" else st.warning)(f"**Market check: {m['verdict']}.** {m['why']}{extra}".replace("$", "\\$"))
+    else:
+        st.warning("No market check yet.")
     if P:
-        with st.container(key="wide"):
-            show(report.table(P))
-        with st.container(key="narrow"):
-            cards(P)
+        with st.container(horizontal=True, vertical_alignment="bottom"):
+            view = st.segmented_control("View", ["Cards", "Table"], default="Cards", required=True, key="view")
+            sources = st.pills("From", list(dict.fromkeys(L["source"] for L in P.values())), selection_mode="multi", key="sources")
+            with st.popover("Filter and sort", icon=":material/tune:"):
+                order = st.selectbox("Sort by", list(SORTS), key="order")
+                sectors = st.multiselect("Sectors", sorted({L["sector"] for L in P.values() if L["sector"]}), key="sectors", placeholder="All sectors")
+        shown = {t: L for t, L in P.items() if (not sources or L["source"] in sources) and (not sectors or L["sector"] in sectors)}
+        if SORTS[order]:
+            shown = dict(sorted(shown.items(), key=lambda x: SORTS[order](x[1])))
+        if not shown:
+            st.write("No stocks match these filters.")
+        elif view == "Table":
+            show(report.table(shown))
+        else:
+            cards(shown)
+            st.caption("On each card, the dot is the price now, on a line from the stop to the sell limit. The tick is the buy limit.")
         st.caption(report.cash_note(P, s).replace("$", "\\$") + " Every stock here is above its 200-day average, has a big enough target, made money "
                    f"in the backtest and has no results due within {report.RESULTS_DAYS} days.")
     else:
@@ -240,15 +290,15 @@ with opts:
              "falls to the strike you buy 100 shares at it. **Sell a call** at or above the sell limit on 100 shares you own: you're paid "
              "now, and if the price rises past the strike your shares are sold at it.")
     O = {t: option_ideas(t, L["buy"], L["sell"], L["live"], L.get("results"), s["account"], s["max_position_pct"]) for t, L in P.items()}
-    for side, title, tbl in (("put", "Sell a put (cash-secured)", options.puts_table), ("call", "Sell a call (covered)", options.calls_table)):
-        st.subheader(title)
-        df = tbl(O)
-        if df.empty:
-            st.write("None available.")
-            continue
-        with st.container(key=f"wide_{side}"):
+    side = st.segmented_control("Trade", ["put", "call"], default="put", required=True, key="side",
+                                format_func={"put": "Sell a put (cash-secured)", "call": "Sell a call (covered)"}.get)
+    df = {"put": options.puts_table, "call": options.calls_table}[side](O)
+    if df.empty:
+        st.write("None available.")
+    else:
+        with st.container(key="wide_opt"):
             st.dataframe(df, hide_index=True, width="stretch", column_config={**OPT_MONEY, **OPT_PCT})
-        with st.container(key=f"narrow_{side}"):
+        with st.container(key="narrow_opt"):
             opt_cards(O, side)
     for t, o in O.items():
         if "why" in o:
@@ -273,8 +323,21 @@ with gov:
         g["latest"], g["prior"] = g.latest / 1e6, g.prior / 1e6
         g = g[["ticker", "company", "cand", "latest", "prior", "share", "boost"]]
         g.columns = ["Ticker", "Company", "Candidate", "Latest year ($M)", "Prior year ($M)", "Contracts / revenue", "Growth / revenue"]
+        with st.container(horizontal=True, vertical_alignment="bottom"):
+            word = st.text_input("Find a company or ticker", key="gov_find", width=320).strip()
+            only = st.toggle("Candidates only", key="gov_only")
+        if word:
+            g = g[g.Company.str.contains(word, case=False, regex=False) | g.Ticker.str.contains(word, case=False, regex=False)]
+        if only:
+            g = g[g.Candidate]
+        st.caption(f"Showing {len(g)} companies.")
         st.dataframe(g, hide_index=True, width="stretch", column_config={**PCT, **{c: st.column_config.NumberColumn(format="%,.0f")
                      for c in ("Latest year ($M)", "Prior year ($M)")}})
+
+
+def use_pick():
+    st.session_state.search = st.session_state.pick
+
 
 def search():
     q = st.query_params
@@ -284,6 +347,8 @@ def search():
     t = a.text_input("Ticker", key="search", placeholder="For example, AAPL").strip().upper().replace(".", "-")
     if not t:
         st.write("Type any US ticker to see BUY or WAIT. If you own it, add what you paid to see HOLD, TRIM or SELL.")
+        if P:
+            st.pills("Or pick one from today's list", list(P), key="pick", on_change=use_pick)
         return
     if not re.fullmatch(r"[A-Z][A-Z0-9-]{0,9}", t):
         st.error("That isn't a US ticker. Use the symbol, such as AAPL, not the company name.")
@@ -318,7 +383,7 @@ def search():
         if shares:
             gain = f"{'-' if live < cost else '+'}${abs(live - cost) * shares:,.0f} ({gain})"
         metrics([("Price now", f"${live:,.2f}"), ("You paid", f"${cost:,.2f}"), ("Gain or loss", gain), ("Trailing stop", f"${trail:,.2f}")]
-                + ([("Sell limit", f"${L['sell']:,.2f}")] if L else []))
+                + ([("Sell limit", f"${L['sell']:,.2f}")] if L else []), "search")
         if f["results"]:
             st.write(f"Next results: {f['results']:%B %-d, %Y}. The price can jump past your stop that day.")
         st.caption(advice.RECORD)
@@ -337,8 +402,7 @@ def search():
     else:
         st.success(f"**BUY** on a limit of \\${L['buy']:,.2f}, up to {L['shares']} shares. All {len(checks)} checks passed.")
     if L:
-        metrics([("Price now", f"${live:,.2f}"), ("Buy limit", f"${L['buy']:,.2f}"), ("Sell limit", f"${L['sell']:,.2f}"),
-                 ("Stop", f"${L['stop']:,.2f}"), ("Shares", str(L["shares"]))])
+        level_metrics(L | {"live": live}, "search")
     st.table(pd.DataFrame([(n, "Pass" if ok else "Fail", d.replace("$", "\\$")) for n, ok, d in checks],
                           columns=["Check", "Result", "Detail"]).set_index("Check"))
     st.caption("Today's 10 uses the same checks, except that a weak market shows as a warning there and as WAIT here.")
@@ -355,11 +419,14 @@ with detail:
     if not P:
         st.write("Nothing to show.")
         st.stop()
-    t = st.selectbox("Ticker", list(P))
+    t = st.pills("Stock", list(P), default=next(iter(P)), required=True, key="detail_pick")
     L, df = P[t], prices[t]
     st.caption(f"Next results: {L['results'] or 'date unknown'}. Review the trade before then.")
-    metrics([("Price now", f"${L['live']:,.2f}"), ("Buy limit", f"${L['buy']:,.2f}"), ("Sell limit", f"${L['sell']:,.2f}"),
-             ("Stop", f"${L['stop']:,.2f}"), ("Shares", str(L["shares"]))])
-    chart(df, levels_on(L), f"detail_{t}")
-    formula_table(rules.formulas(df.iloc[-1], L, s))
-    backtest_tables(L["backtest"])
+    level_metrics(L, "detail")
+    graph, how, past = st.tabs(["Chart", "Formulas", "Backtest"])
+    with graph:
+        chart(df, levels_on(L), f"detail_{t}")
+    with how:
+        formula_table(rules.formulas(df.iloc[-1], L, s))
+    with past:
+        backtest_tables(L["backtest"])
