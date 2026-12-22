@@ -321,3 +321,53 @@ File Creation Time: 1222202612:00|||||||"""
 def test_accounts_off_without_secrets():
     import accounts
     assert not accounts.configured() and accounts.user() is None
+
+
+def test_bad_news_keeps_a_stock_off_the_list():
+    import report
+    P = {}
+    for seed in range(1, 100):
+        x = frame_with_live(seed)
+        L = report.plan(["X"], {"X": x}, S).get("X")
+        if L and not rules.problem(L, S) and rules.backtest(x, S)["return"] > 0 and x.attrs["live"] > L["stop"]:
+            P["T" + chr(65 + len(P))] = x
+    assert len(P) >= 3
+    facts = lambda ts: {t: {"results": None, "sector": None, "name": t} for t in ts}
+    say = {"TA": "bad", "TB": "unknown"}
+    news = lambda pairs: {t: {"answer": say.get(t, "quiet"), "serious": [], "bad": ["recall"], "good": []} for t, _ in pairs}
+    picks, skipped = report.choose([], None, list(P), P, S, facts, news)
+    assert "recall" in skipped["TA"] and "TA" not in picks and "couldn't be checked" in picks["TB"]["news"]
+    assert "TA" in report.choose([], None, list(P), P, S, facts)[0]
+
+
+def test_news_answers_are_reused(monkeypatch, tmp_path):
+    import datetime as d
+    import newscheck as n
+    monkeypatch.setattr(rules, "HERE", tmp_path)
+    calls = []
+    sell = [{"level": "serious", "topic": "bankruptcy", "date": d.date(2026, 12, 1), "item": "1.03", "title": ""}]
+
+    def one(t, name, today):
+        calls.append(t)
+        if t == "DOWN":
+            raise OSError
+        return [], today, 5
+    monkeypatch.setattr(n, "headlines", one)
+    monkeypatch.setattr(n, "filings", lambda t, today: sell if t == "SELL" else [])
+    pairs = (("OK", "Ok"), ("SELL", "Sell"), ("DOWN", "Down"))
+    first, again = n.check_many(pairs), n.check_many(pairs)
+    assert again["OK"]["answer"] == "quiet" and again["SELL"]["sell"][0]["date"] == d.date(2026, 12, 1)
+    assert first["DOWN"]["answer"] == "unknown" and calls.count("DOWN") == 2 and calls.count("OK") == 1  # a failure is tried again
+
+
+def test_holdings_use_the_news():
+    import datetime as d
+    import holdings as h
+    df = frame_with_live(1)
+    df["SMA200"] = df.attrs["live"] / 2
+    lots = [{"Ticker": "ABC", "Shares": 1.0, "Paid per share": 1.0, "Bought": None, "Taxable": True}]
+    bad = {"answer": "bad", "serious": [], "bad": ["recall"], "good": [], "sell": []}
+    R = h.review(lots, {"ABC": df}, S, news={"ABC": bad})
+    assert R.Verdict[0] in ("HOLD", "TRIM") and "Read the news first" in R.Why[0]
+    R = h.review(lots, {"ABC": df}, S, news={"ABC": {**bad, "sell": [{"date": d.date(2026, 12, 1), "topic": "bankruptcy"}]}})
+    assert R.Verdict[0] == "SELL" and h.review(lots, {"ABC": df}, S).News[0] == ""

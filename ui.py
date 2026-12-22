@@ -156,18 +156,20 @@ def stock_card(t, L, target):
             f"<div class='nums'>{nums}</div>"
             f"<div class='more' style='margin-top:10px'>Target +{target:.0f}% · Results {when} · Backtest {L['backtest']['return']:+.1f}%, "
             f"{L['backtest']['win_rate']:.0f}% wins</div>"
-            + (f"<div class='more' style='margin-top:6px'><b>{escape(L['owned'])}</b></div>" if L.get("owned") else ""))
+            + (f"<div class='more' style='margin-top:6px'><b>{escape(L['owned'])}</b></div>" if L.get("owned") else "")
+            + (f"<div class='more' style='margin-top:6px'>News: {escape(L['news'])}</div>" if L.get("news") else ""))
 
 
 def holding_card(r):
     color = {"SELL": "bad", "TRIM": "mid"}.get(r["Verdict"], "good")
     sign = "-" if r["Gain or loss"] < 0 else "+"
     note = f"<div class='more' style='margin-top:6px'><b>{escape(r['Note'])}</b></div>" if r["Note"] else ""
+    news = f"<div class='more' style='margin-top:6px'>News: {escape(r['News'])}</div>" if r["News"] and "news" not in r["Why"].lower() else ""
     rebuy = f" · If you sell today, rebuy from {r['Rebuy from']:%b %-d, %Y}" if r["Rebuy from"] else ""
     return (f"<div class='card'><div class='top'><div>{escape(r['Ticker'])}</div><span class='tag' style='background:var(--w-{color})'>{r['Verdict']}</span></div>"
             f"<div class='nums'><div><span>Shares</span>{r['Shares']:g}</div><div><span>Paid</span>${r['Paid']:,.2f}</div>"
             f"<div><span>Now</span>${r['Price now']:,.2f}</div><div><span>Gain or loss</span>{sign}${abs(r['Gain or loss']):,.0f}</div></div>"
-            f"<div class='more' style='margin-top:8px'>{escape(r['Why'])}{rebuy}</div>{note}</div>")
+            f"<div class='more' style='margin-top:8px'>{escape(r['Why'])}{rebuy}</div>{news}{note}</div>")
 
 
 def footer(note):

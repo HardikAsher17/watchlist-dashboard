@@ -49,7 +49,7 @@ REFRESH = 900  # seconds
 st.set_page_config("AnalystIQ", str(Path(__file__).parent / "assets/logo.png"), layout="wide")
 dark = st.context.theme.type == "dark"
 st.html(ui.css(dark))
-TABS = ["Today's 10", "Watchlist", "My holdings", "Search", "Ticker detail", "Options", "Track record", "Government contracts"]
+TABS = ["Today's 10", "Watchlist", "My holdings", "Search", "Options", "Track record", "Government contracts"]
 
 
 st.session_state.setdefault("visit", 0)
@@ -62,11 +62,7 @@ def go_home():
 bar = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", key="topbar")
 bar.button("Analyst**IQ**", key="home", on_click=go_home)
 right = bar.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center", width="content")
-# On your own computer the settings are saved to a file. On a hosted copy they live in each visitor's own link.
 local = (st.context.headers.get("Host") or "localhost").split(":")[0] in ("localhost", "127.0.0.1")
-saved = rules.load_settings()
-if not local:
-    saved = {**rules.DEFAULTS, **{k: float(v) for k, v in st.query_params.items() if k in rules.DEFAULTS}}
 for k in ("t", "cost", "shares"):  # older links kept the search here; a refresh now clears it
     st.query_params.pop(k, None)
 
@@ -83,7 +79,7 @@ if accounts.configured() and not user and "guest" not in st.query_params:
         if st.button("Continue as a guest", icon=":material/person:", width="stretch"):
             st.query_params["guest"] = "1"  # in the link, so a refresh doesn't ask again
             st.rerun()
-        st.caption("Signing in saves your holdings and watchlist on every device. "
+        st.caption("Signing in saves your holdings, watchlist and risk settings on every device. "
                    + ("As a guest, they're saved only on this computer." if local else "As a guest you can use everything, but your holdings aren't saved."))
     st.html(ui.footer(report.NOTE))
     st.stop()
@@ -118,6 +114,13 @@ def save_account(**parts):
 
 if accounts.configured():
     right.html(f"<span class='who'>{escape(user['email']) if user else 'Guest'}</span>")
+# Settings are saved with the account, or in a file on your own computer. For guests on a hosted copy they live in the page's link.
+if account and "settings" in account[0]:
+    saved = {**rules.DEFAULTS, **account[0]["settings"]}
+elif local:
+    saved = rules.load_settings()
+else:
+    saved = {**rules.DEFAULTS, **{k: float(v) for k, v in st.query_params.items() if k in rules.DEFAULTS}}
 # The word is hidden on screen but still read out by screen readers. The rest of the menu is filled in once the stocks are loaded.
 menu = right.popover("Menu", icon=":material/menu:", key="menu")
 menu_top = menu.container()
@@ -133,9 +136,11 @@ with menu.expander("Risk settings", icon=":material/tune:"):
         "max_sector": st.number_input("Most stocks from one sector", 1, report.MAX_PICKS, int(saved["max_sector"])),
     }
     if s != saved:
-        if local:
+        if place == "account":
+            save_account(settings=s)
+        if local:  # the daily report reads this file
             rules.save_settings(s)
-        else:
+        elif place != "account":
             keep = {k: v for k, v in st.query_params.items() if k not in rules.DEFAULTS}
             st.query_params.from_dict(keep | {k: v for k, v in s.items() if v != rules.DEFAULTS[k]})
 # The Watchlist tab edits this list. It is read and saved here because everything below depends on it.
@@ -201,7 +206,8 @@ if not prices:
 missing = [t for t in wl if t not in prices]
 if missing:
     st.warning("No price data, or under 200 days of it: " + ", ".join(missing))
-P, skipped = report.choose(wl, con, scr["tickers"], prices, s, facts_for)
+with st.spinner("Checking the news"):
+    P, skipped = report.choose(wl, con, scr["tickers"], prices, s, facts_for, newscheck.check_many)
 if mine:
     held = facts_for(tuple(mine))
     for t, L in P.items():
@@ -217,13 +223,38 @@ def show(df):
     st.dataframe(df, hide_index=True, width="stretch", column_config={**MONEY, **PCT})
 
 
-@st.dialog("Stock details", width="large")
-def details(t):
-    L = P[t]
-    st.subheader(f"{L.get('name') or t} ({t})")
-    level_metrics(L, "dialog")
-    chart(prices[t], levels_on(L), f"dialog_{t}")
-    st.caption(f"Next results: {L['results'] or 'date unknown'}. The Ticker detail tab has the formulas and the backtest.")
+NAMES = st.cache_data(ttl=86400, show_spinner=False)(symbols.load)()
+# Each stock is listed by ticker and again by name. Matching from the start of the text puts an exact ticker first: "F" finds Ford.
+LABELS = symbols.labels(NAMES)
+
+
+def label(t):
+    return f"{t} · {NAMES[t]}" if t in NAMES else t
+
+
+def chosen(text):
+    """The ticker for what was picked or typed in a stock box, or None."""
+    return LABELS.get(text) or symbols.find(text or "", NAMES) or None
+
+
+def open_search(t):
+    """Show a stock in Search. If you own it, fill in your shares and average cost."""
+    v, lots = st.session_state.visit, [x for x in own["lots"] if x["Ticker"] == t]
+    st.session_state.tab, st.session_state[f"search_{v}"] = "Search", label(t)
+    if lots:
+        n = sum(x["Shares"] for x in lots)
+        st.session_state[f"shares_{t}_{v}"] = n
+        st.session_state[f"cost_{t}_{v}"] = sum(x["Shares"] * x["Paid per share"] for x in lots) / n
+
+
+def open_picked(key):
+    t, st.session_state[key] = st.session_state[key], None
+    if t:
+        open_search(t)
+
+
+def search_links(tickers, key):
+    st.pills("Open in Search for the news, chart and checks", list(dict.fromkeys(tickers)), key=key, on_change=open_picked, args=(key,))
 
 
 def cards(picks):
@@ -231,8 +262,7 @@ def cards(picks):
         for t, L in picks.items():
             with st.container(border=True, key=f"card_{t}"):
                 st.html(ui.stock_card(t, L, rules.target_pct(L)))
-                if st.button("Chart and details", key=f"open_{t}", width="stretch"):
-                    details(t)
+                st.button("Chart and details", key=f"open_{t}", width="stretch", on_click=open_search, args=(t,))
 
 
 SORTS = {
@@ -313,13 +343,13 @@ def backtest_tables(b):
 def sign_in(key):
     if st.button("Sign in with Google", icon=":material/login:", key=f"login_{key}", type="primary"):
         st.login()
-    st.caption("Your first sign-in creates your account. Google checks your password; this app never sees it. Only your holdings and watchlist "
-               "are saved, without your name or email.")
+    st.caption("Your first sign-in creates your account. Google checks your password; this app never sees it. Only your holdings, watchlist "
+               "and risk settings are saved, without your name or email.")
 
 
 @st.dialog("Delete your saved data?")
 def delete_account():
-    st.write("This deletes the holdings and watchlist saved in your account. It can't be undone. Your Google account isn't affected.")
+    st.write("This deletes the holdings, watchlist and risk settings saved in your account. It can't be undone. Your Google account isn't affected.")
     if st.button("Delete my saved data", type="primary"):
         try:
             accounts.delete(user["id"])
@@ -376,7 +406,7 @@ if updating:
     show_new_data(data_version)
 elif not market.current():
     st.warning(f"The market data is from {m['date'] if m else 'an unknown date'} and couldn't be updated. The page tries again every hour.")
-today, watch, hold, find, detail, opts, record, gov = st.tabs(TABS, key="tab", on_change="rerun")
+today, watch, hold, find, opts, record, gov = st.tabs(TABS, key="tab", on_change="rerun")
 if find.open:
     st.query_params["tab"] = "search"
 else:
@@ -404,11 +434,12 @@ with today:
             st.write("No stocks match these filters.")
         elif view == "Table":
             show(report.table(shown))
+            search_links(shown, "open_today")
         else:
             cards(shown)
             st.caption("On each card, the dot is the price now, on a line from the stop to the sell limit. The tick is the buy limit.")
         st.caption(report.cash_note(P, s).replace("$", "\\$") + " Every stock here is above its 200-day average, has a big enough target, made money "
-                   f"in the backtest and has no results due within {report.RESULTS_DAYS} days.")
+                   f"in the backtest, has no results due within {report.RESULTS_DAYS} days and doesn't have more bad news than good.")
     else:
         st.write("Nothing qualifies right now.")
     reasons = {}
@@ -418,7 +449,7 @@ with today:
         with st.expander(f"{len(skipped)} left out"):
             for why, ts in reasons.items():
                 st.caption(f"{', '.join(ts)}: {why}.")
-    st.caption(report.ODDS)
+    st.caption(report.ODDS + " That test didn't include the news check.")
     news = headlines_for(tuple((t, L.get("name")) for t, L in P.items()))
     st.subheader("Latest headlines")
     if news:
@@ -429,7 +460,7 @@ with today:
         with st.container(key="narrow_news"):
             st.html("".join(f"<p><b>{h['Ticker']}</b> <a href='{escape(h['Link'] or '')}' target='_blank'>{escape(h['Headline'])}</a>"
                             f"<br><small>{h['Date']:%b %-d} · {escape(h['Source'])}</small></p>" for h in news))
-        st.caption("Headlines don't change the list. Read the story before you buy, especially anything marked legal, risk, people or earnings.")
+        st.caption("Stocks with serious news, or more bad news than good, are left off the list. That check only matches words, so read the story before you buy.")
     else:
         st.write("No headlines in the last 7 days.")
 
@@ -565,15 +596,18 @@ def my_holdings():
     lots = own["lots"]
     if accounts.configured() and not user:
         with st.container(border=True):
-            st.write("**Sign in to save your holdings and watchlist** and see them on any device.")
+            st.write("**Sign in to save your holdings, watchlist and risk settings** and see them on any device.")
             sign_in("holdings")
     if account and local and account[1] == 0 and holdings.load()["lots"]:
         if st.button(f"Copy the {len(holdings.load()['lots'])} purchases saved on this computer into your account", icon=":material/upload:"):
-            if save_account(holdings=holdings.load(), watchlist=wl):
+            if save_account(holdings=holdings.load(), watchlist=wl, settings=s):
                 st.session_state.reload_account = True
                 st.rerun()
     if lots:
-        R = holdings.review(lots, prices, s)
+        # Checked only while this tab is open, so it doesn't slow down the others.
+        with st.spinner("Checking the news"):
+            news = newscheck.check_many(tuple((t, held[t]["name"]) for t in mine)) if hold.open else None
+        R = holdings.review(lots, prices, s, news=news)
         gone = [t for t in mine if t not in prices]
         if gone:
             st.warning(f"No prices, or under 200 days of them, for {', '.join(gone)}. The totals leave them out.")
@@ -585,7 +619,7 @@ def my_holdings():
             st.html(ui.tiles([("Worth now", money(worth), f"{len(R)} purchase{'s' * (len(R) != 1)}, {R.Ticker.nunique()} stock{'s' * (R.Ticker.nunique() != 1)}"),
                               ("Total gain or loss", money(gain), f"{gain / (worth - gain) * 100:+.1f}% on what you paid"),
                               ("Tax losses you could take", money(loss), f"{money(selling)} of it is in stocks marked SELL"),
-                              ("Marked SELL", str(R[R.Verdict == "SELL"].Ticker.nunique()), "stocks below their 200-day average")]))
+                              ("Marked SELL", str(R[R.Verdict == "SELL"].Ticker.nunique()), "stocks to review first")]))
             R = R.sort_values("Gain or loss")
             with st.container(key="wide_hold"):
                 st.dataframe(R.drop(columns="Taxable"), hide_index=True, width="stretch", column_config={
@@ -596,6 +630,7 @@ def my_holdings():
                 st.html("".join(ui.holding_card(r) for r in R.to_dict("records")))
             for note in R.Note[R.Note != ""].index:
                 st.container(key=f"wide_note_{note}").warning(f"**{R.Ticker[note]}:** {R.Note[note]}".replace("$", "\\$"))
+            search_links(R.Ticker, "open_hold")
             st.caption(advice.RECORD)
             if loss > 0:
                 st.subheader("If you sold every losing stock in taxable accounts")
@@ -621,17 +656,17 @@ def my_holdings():
         st.write("Add the stocks you own to see HOLD, TRIM or SELL for each, and the tax losses you could take.")
     with st.popover("Add a stock", icon=":material/add:"):
         with st.form("add", clear_on_submit=True, border=False):
-            t = st.text_input("Ticker")
+            t = st.selectbox("Ticker or company", list(LABELS), index=None, accept_new_options=True, filter_mode="prefix", placeholder="Such as AAPL or Apple")
             n = st.number_input("Shares", 0.0, value=None, format="%g")
             paid = st.number_input("Paid per share ($)", 0.0, value=None, format="%.2f")
             when = st.date_input("Date you bought it (optional)", None, min_value=dt.date(1980, 1, 1), max_value=dt.date.today())
             tax = st.checkbox("In a regular taxable account", True, help="Untick for an IRA, 401(k) or similar. Losses there don't count for tax.")
             if st.form_submit_button("Add", type="primary"):
-                got, bad = holdings.clean(holdings.frame([[t, n, paid, when, tax]]))
+                got, bad = holdings.clean(holdings.frame([[chosen(t), n, paid, when, tax]]))
                 if got:
                     set_lots(lots + got, reset=True)
                     st.rerun()
-                st.error("Enter a US ticker, the number of shares and what you paid per share.")
+                st.error("Pick a stock, then enter the number of shares and what you paid per share.")
     with st.expander("Add from a PDF statement"):
         from_pdf()
     with st.expander("Edit or remove stocks", expanded=False):
@@ -684,17 +719,28 @@ def why_not(t):
     return "the rule lost money on it in the backtest" if rules.backtest(prices[t], s)["return"] <= 0 else "today's list is full"
 
 
+def add_watch():
+    text, st.session_state.watch_add = st.session_state.watch_add, None
+    t = chosen(text)
+    if t and (t in NAMES or (not NAMES and rules.ticker(t))):
+        if t not in wl:
+            st.session_state.watchlist = [*st.session_state.watchlist, t]
+    elif text:
+        st.session_state.watch_bad = text
+
+
 def my_watchlist():
     st.subheader("Your watchlist")
-    typed = st.multiselect("Add or remove stocks", st.session_state.watchlist, key="watchlist", accept_new_options=True,
-                           placeholder="Type a ticker, then Enter")
-    if len(typed) != len(wl):
-        st.caption("Skipped repeats and anything that isn't a US ticker.")
+    st.selectbox("Add a stock", list(LABELS), index=None, key="watch_add", accept_new_options=True, filter_mode="prefix",
+                 placeholder="Start typing, such as AAPL or Apple", on_change=add_watch)
+    if "watch_bad" in st.session_state:
+        st.caption(f"No US stock matches “{st.session_state.pop('watch_bad')}”.")
+    st.multiselect("Your stocks", st.session_state.watchlist, key="watchlist", placeholder="None yet")
     st.caption("These are checked first for Today's 10." + {
-        "file": "", "account": " Saved to your account." + ("" if local else " Bookmark this page to keep your risk settings."),
+        "file": "", "account": " Saved to your account.",
         "session": " Bookmark this page to keep your settings and watchlist."}[place])
     if not wl:
-        st.write("Your watchlist is empty. Type a ticker above to add one.")
+        st.write("Your watchlist is empty. Add a stock above.")
         return
     rows = []
     for t in wl:
@@ -706,7 +752,8 @@ def my_watchlist():
         show(pd.DataFrame(rows))
     with st.container(key="narrow_watch"):
         st.html("".join(ui.watch_card(r) for r in rows))
-    st.caption("The levels are worked out for every stock, including ones that fail the checks. To check the news too, look a stock up in Search.")
+    search_links(wl, "open_watch")
+    st.caption("The levels are worked out for every stock, including ones that fail the checks.")
 
 
 with watch:
@@ -739,7 +786,8 @@ def track_record():
         **{c: st.column_config.NumberColumn(format="%.1f%%") for c in ("Stock %", "S&P 500 fund %", "Difference", "Order result %")}})
     st.caption(f"Each stock counts once, from the close on the day it first appeared, or again after more than {track.GAP} days off the list. "
                f"The fund is {track.FUND}. Orders use that day's levels with your current settings, stay open {track.ORDER_DAYS} trading days and "
-               "follow the same fill rules as the backtest. Dividends are left out of both.")
+               "follow the same fill rules as the backtest. Dividends are left out of both. Since December 22, 2026 the list also leaves out "
+               "stocks with bad news.")
     if not local:
         st.caption(f"The hosted app only has the lists saved up to {max(hist)}. Your own computer keeps the full record.")
 
@@ -774,17 +822,6 @@ with gov:
                      for c in ("Latest year ($M)", "Prior year ($M)")}})
 
 
-def label(t):
-    return f"{t} · {NAMES[t]}" if t in NAMES else t
-
-
-def use_pick():
-    st.session_state[f"search_{st.session_state.visit}"] = label(st.session_state.pick)
-
-
-NAMES = st.cache_data(ttl=86400, show_spinner=False)(symbols.load)()
-# Each stock is listed by ticker and again by name. Matching from the start of the text puts an exact ticker first: "F" finds Ford.
-LABELS = symbols.labels(NAMES)
 check_news = st.cache_data(ttl=REFRESH, show_spinner="Checking the news")(newscheck.check)
 
 
@@ -840,11 +877,11 @@ def search():
     # The search lives only in this page, so refreshing the browser clears it.
     a, b, c = st.columns([2, 1, 1])
     typed = a.selectbox("Ticker or company", list(LABELS), index=None, key=f"search_{st.session_state.visit}", accept_new_options=True, filter_mode="prefix", placeholder="Start typing, such as AAPL or Apple")
-    t = LABELS.get(typed) or symbols.find(typed or "", NAMES)
+    t = chosen(typed)
     if not t:
         st.write("Pick any US stock to see BUY or WAIT. If you own it, add what you paid to see HOLD, TRIM or SELL.")
         if P:
-            st.pills("Or pick one from today's list", list(P), key="pick", on_change=use_pick)
+            search_links(P, "pick")
         return
     if not re.fullmatch(r"[A-Z][A-Z0-9-]{0,9}", t):
         st.error("No match. Pick a stock from the list, or type its symbol, such as AAPL.")
@@ -903,7 +940,7 @@ def search():
     st.subheader("All checks")
     st.table(pd.DataFrame([(n, "Pass" if ok else "Fail", d.replace("$", "\\$")) for n, ok, d in checks],
                           columns=["Check", "Result", "Detail"]).set_index("Check"))
-    st.caption("Today's 10 doesn't use the news or past-year checks, and there a weak market is only a warning. So a stock on that list can still be WAIT here.")
+    st.caption("Today's 10 checks the news too, but not the past year, and there a weak market is only a warning. So a stock on that list can still be WAIT here.")
     chart(df, levels_on(L) if L else [], f"search_{t}")
     if L:
         formula_table(rules.formulas(df.iloc[-1], L, s))
@@ -915,19 +952,3 @@ with find:
         search()
     else:  # new boxes on the next visit, so the tab always opens empty
         st.session_state.visit += 1
-
-with detail:
-    if not P:
-        st.write("Nothing to show.")
-        st.stop()
-    t = st.pills("Stock", list(P), default=next(iter(P)), required=True, key="detail_pick")
-    L, df = P[t], prices[t]
-    st.caption(f"Next results: {L['results'] or 'date unknown'}. Review the trade before then.")
-    level_metrics(L, "detail")
-    graph, how, past = st.tabs(["Chart", "Formulas", "Backtest"])
-    with graph:
-        chart(df, levels_on(L), f"detail_{t}")
-    with how:
-        formula_table(rules.formulas(df.iloc[-1], L, s))
-    with past:
-        backtest_tables(L["backtest"])

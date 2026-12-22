@@ -4,6 +4,7 @@ import datetime as dt
 import pandas as pd
 
 import advice
+import newscheck
 import report
 import rules
 
@@ -44,8 +45,8 @@ def clean(df):
     return lots, bad
 
 
-def review(lots, prices, s, today=None):
-    """One row per purchase. Stocks without prices are left out."""
+def review(lots, prices, s, today=None, news=None):
+    """One row per purchase. Stocks without prices are left out. news: {ticker: answer} from newscheck."""
     today, rows = today or dt.date.today(), []
     for lot in lots:
         t, n, paid = lot["Ticker"], lot["Shares"], lot["Paid per share"]
@@ -54,6 +55,8 @@ def review(lots, prices, s, today=None):
         df = prices[t]
         live = df.attrs["live"]
         verdict, why, _ = advice.holding(df, live, report.plan([t], {t: df}, s).get(t), s)
+        if news and t in news:
+            verdict, why = advice.with_news(verdict, why, news[t])
         bought = dt.date.fromisoformat(lot["Bought"]) if lot["Bought"] else None
         gain, notes = (live - paid) * n, []
         top = float(df.High.max())
@@ -69,7 +72,7 @@ def review(lots, prices, s, today=None):
                      "Gain %": (live / paid - 1) * 100,
                      "Held": None if not bought else "over a year" if today > (pd.Timestamp(bought) + pd.DateOffset(years=1)).date() else "a year or less",
                      "Rebuy from": today + dt.timedelta(days=31) if harvest else None, "Taxable": lot["Taxable"],
-                     "Why": why[0].upper() + why[1:] + ".", "Note": " ".join(notes)})
+                     "Why": why[0].upper() + why[1:] + ".", "News": newscheck.sentence(news[t]) if news and t in news else "", "Note": " ".join(notes)})
     return pd.DataFrame(rows)
 
 

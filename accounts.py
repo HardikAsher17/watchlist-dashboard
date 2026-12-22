@@ -1,4 +1,4 @@
-"""Saved holdings and watchlists for people who sign in with Google. Needs [auth] and [database] in .streamlit/secrets.toml (see README).
+"""Saved holdings, watchlists and risk settings for people who sign in with Google. Needs [auth] and [database] in .streamlit/secrets.toml (see README).
 
 Google handles the password; this app never sees one. Each person's row is found by a hash of their Google account number, so the
 database holds no name or email. Every read and write names that one row.

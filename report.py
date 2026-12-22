@@ -12,6 +12,7 @@ import requests
 import contracts
 import info
 import market
+import newscheck
 import rules
 from rules import HERE
 
@@ -65,10 +66,10 @@ def plan(tickers, prices, s):
     return out
 
 
-def choose(wl, con, scr, prices, s, facts=info.facts_for):
+def choose(wl, con, scr, prices, s, facts=info.facts_for, news=None):
     """Up to 10 stocks that are a BUY LIMIT right now: your watchlist first, then contractors, then the S&P 500."""
     cands = contracts.candidates(con).ticker.tolist() if con is not None else []
-    picks, skipped, from_contracts, ready, known, sectors = {}, {}, 0, {}, {}, Counter()
+    picks, skipped, from_contracts, ready, known, sectors, heard = {}, {}, 0, {}, {}, Counter(), {}
     order = [(t, "Watchlist") for t in wl] + [(t, "Contractor") for t in cands] + [(t, "S&P 500") for t in scr]
 
     def passes(t):
@@ -95,6 +96,8 @@ def choose(wl, con, scr, prices, s, facts=info.facts_for):
                 if x not in known and passes(x):
                     batch.append(x)
             known.update(facts(tuple(batch)))
+            if news:
+                heard.update(news(tuple((x, known[x].get("name")) for x in batch)))
         return known[t]
 
     for t, source in order:
@@ -111,10 +114,13 @@ def choose(wl, con, scr, prices, s, facts=info.facts_for):
             skipped[t] = "price has fallen through the stop"
         elif L["results"] and (L["results"] - dt.date.today()).days <= RESULTS_DAYS:
             skipped[t] = f"reports results on {L['results']}"
+        elif t in heard and heard[t]["answer"] in newscheck.BLOCKS:
+            skipped[t] = newscheck.sentence(heard[t])
         elif L["sector"] and sectors[L["sector"]] >= s["max_sector"]:
             skipped[t] = f"the list already has {sectors[L['sector']]} from {L['sector']}"
         else:
             picks[t] = L
+            L["news"] = newscheck.sentence(heard[t]) if t in heard else None
             sectors[L["sector"]] += 1
             from_contracts += source == "Contractor"
     return picks, skipped
@@ -126,7 +132,7 @@ def table(picks):
         b = L["backtest"]
         rows.append({"Ticker": t, "From": L["source"], "Price now": L["live"], "Buy limit": L["buy"], "Stop": L["stop"],
                      "Sell limit": L["sell"], "Target %": rules.target_pct(L), "Shares": L["shares"],
-                     "Next results": L["results"], "You own": L.get("owned") or "",
+                     "Next results": L["results"], "You own": L.get("owned") or "", "News": L.get("news") or "",
                      "Sector": f"{L['sector']} ({trend[L['sector']].lower()})" if L["sector"] in trend else L["sector"],
                      "Win rate %": b["win_rate"], "Trades": b["trades"],
                      "Return %": b["return"], "Max drawdown %": b["max_dd"]})
@@ -186,7 +192,7 @@ def main():
     if not prices:
         raise RuntimeError("no price data")
     missing = [t for t in wl if t not in prices]
-    picks, skipped = choose(wl, con, scr["tickers"], prices, s)
+    picks, skipped = choose(wl, con, scr["tickers"], prices, s, news=newscheck.check_many)
     news = [h for t, L in picks.items() for h in info.headlines(t, L.get("name"))]
 
     f = DATA / "history.json"

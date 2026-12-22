@@ -4,12 +4,14 @@ Rules only: it matches words in headlines, so it can miss things or misread them
 """
 import datetime as dt
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
 import yfinance as yf
 
 import info
+import rules
 
 DAYS = 30          # how far back headlines count
 FILING_DAYS = 90   # how far back SEC filings count
@@ -55,6 +57,8 @@ FILINGS = {"1.03": ("bankruptcy", "serious"), "4.02": ("past accounts can't be r
            "2.06": ("large write-down", "bad"), "4.01": ("auditor changed", "bad"), "5.02": ("director or senior officer change", "note"),
            "1.02": ("major agreement ended", "note"), "2.05": ("restructuring costs", "note"), "3.02": ("new shares sold privately", "note"),
            "5.01": ("change of control", "note"), "2.02": ("results", "note"), "2.01": ("bought or sold a business", "note"), "1.01": ("major agreement signed", "note")}
+FILE, SAVING = "news.json", threading.Lock()
+BLOCKS = ("serious", "bad")  # answers that keep a stock off the daily list
 SELL_ITEMS = {"1.03", "4.02"}
 
 
@@ -162,7 +166,32 @@ def check(t, name=None, today=None):
     except Exception:
         filed = None
         info.mark("SEC filings", False)
-    return combine(stories, filed, oldest, seen)
+    answer = combine(stories, filed, oldest, seen)
+    remember({t: answer})
+    return answer
+
+
+def remember(answers):
+    """Keep the short form of each answer, so the list, your holdings and Search agree and the next page opens faster."""
+    now = dt.datetime.now().timestamp()
+    new = {t: {"at": now, **{k: n[k] for k in ("answer", "serious", "bad", "good")},
+               "sell": [{"date": str(x["date"]), "topic": x["topic"]} for x in n["sell"]]} for t, n in answers.items() if n["answer"] != "unknown"}
+    if new:
+        with SAVING:
+            old = {t: n for t, n in (rules.load_data(FILE) or {}).items() if now - n["at"] < 86400}
+            rules.save_data(FILE, old | new)
+
+
+def check_many(names, max_age=3600):
+    """{ticker: short answer} for ((ticker, company name), ...). Answers under an hour old are reused; the rest are checked together."""
+    now, saved = dt.datetime.now().timestamp(), rules.load_data(FILE) or {}
+    out = {t: {**saved[t], "sell": [{**x, "date": dt.date.fromisoformat(x["date"])} for x in saved[t]["sell"]]}
+           for t, _ in names if t in saved and now - saved[t]["at"] < max_age}
+    todo = [x for x in names if x[0] not in out]
+    if todo:
+        with ThreadPoolExecutor(8) as pool:
+            out.update(zip([t for t, _ in todo], pool.map(lambda x: check(*x), todo)))
+    return out
 
 
 def combine(stories, filed, oldest=None, seen=0):
