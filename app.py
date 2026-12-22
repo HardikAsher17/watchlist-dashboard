@@ -1,14 +1,22 @@
 """Watchlist dashboard. Read-only: it has no broker connection and cannot place orders."""
 import datetime as dt
 import re
+import sys
 import time
 from html import escape
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
+
+# After a push, Streamlit Cloud can run the new app.py with old copies of these files still in memory. Drop them if they changed.
+OWN = {f.stem: f.stat().st_mtime for f in Path(__file__).parent.glob("*.py") if f.stem != "app"}
+if any(getattr(sys.modules[n], "file_time", None) != t for n, t in OWN.items() if n in sys.modules):
+    for n in OWN:
+        sys.modules.pop(n, None)
 
 import advice
 import background
@@ -19,6 +27,10 @@ import options
 import report
 import rules
 import ui
+
+for n, t in OWN.items():
+    if n in sys.modules:
+        sys.modules[n].file_time = t
 
 REFRESH = 900  # seconds
 st.set_page_config("Watchlist", layout="wide")
