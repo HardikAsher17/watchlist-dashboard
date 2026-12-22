@@ -146,11 +146,16 @@ def cash_note(picks, s):
             + (", so you can't buy them all." if cost > have else "."))
 
 
+def starter_contracts():
+    f = HERE / "seed" / "contracts.json"
+    return json.loads(f.read_text())["rows"] if f.exists() else []
+
+
 def load_contracts():
     d = rules.load_data("contracts.json")
     if not d:
         return None, None
-    return pd.DataFrame(d["rows"]), d["as_of"]
+    return pd.DataFrame(contracts.fill_revenue(d["rows"], starter_contracts())), d["as_of"]
 
 
 def refresh_contracts():
@@ -161,7 +166,8 @@ def refresh_contracts():
             raise RuntimeError(f"only {len(df)} companies matched")
     except Exception as e:
         return f"Contract scan failed today ({type(e).__name__}); using the last good scan if there is one."
-    rows = json.loads(df.to_json(orient="records"))
+    last = rules.load_data("contracts.json")
+    rows = contracts.fill_revenue(json.loads(df.to_json(orient="records")), last["rows"] if last else [], starter_contracts())
     rules.save_data("contracts.json", {"as_of": str(dt.date.today()), "rows": rows})
 
 

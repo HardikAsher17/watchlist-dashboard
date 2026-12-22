@@ -806,6 +806,8 @@ with gov:
                    "A candidate has contracts of at least 5% of revenue and positive growth. Growth is blank when the prior year looks "
                    "incomplete, which usually means the company changed its government ID. Contract dollars are booked when "
                    "awarded, so they can exceed a year's revenue.")
+        if "older_revenue" in con and (n := int(con["older_revenue"].eq(True).sum())):
+            st.caption(f"Yahoo gave no revenue for {n} of these companies in the latest scan, so an earlier figure is used.")
         g = con.assign(boost=con.boost.where(~con.suspect), cand=con.ticker.isin(cands)).sort_values("boost", ascending=False)
         g["latest"], g["prior"] = g.latest / 1e6, g.prior / 1e6
         g = g[["ticker", "company", "cand", "latest", "prior", "share", "boost"]]

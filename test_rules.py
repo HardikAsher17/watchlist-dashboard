@@ -371,3 +371,12 @@ def test_holdings_use_the_news():
     assert R.Verdict[0] in ("HOLD", "TRIM") and "Read the news first" in R.Why[0]
     R = h.review(lots, {"ABC": df}, S, news={"ABC": {**bad, "sell": [{"date": d.date(2026, 12, 1), "topic": "bankruptcy"}]}})
     assert R.Verdict[0] == "SELL" and h.review(lots, {"ABC": df}, S).News[0] == ""
+
+
+def test_missing_revenue_uses_the_last_known():
+    import contracts as c
+    row = lambda t, rev: {"ticker": t, "latest": 30.0, "prior": 20.0, "revenue": rev, "share": rev and 3000 / rev, "boost": rev and 1000 / rev, "suspect": False}
+    got = c.fill_revenue([row("A", None), row("B", 200.0), row("C", None)], [row("A", 100.0), row("B", 999.0)], [row("A", 50.0)])
+    assert got[0]["revenue"] == 100 and got[0]["share"] == 30 and got[0]["boost"] == 10 and got[0]["older_revenue"]
+    assert got[1] == row("B", 200.0) and got[2]["revenue"] is None
+    assert c.candidates(pd.DataFrame(got)).ticker.tolist() == ["A", "B"]

@@ -103,6 +103,18 @@ def scan(pages=8, keep=80):
     return pd.DataFrame(rows)
 
 
+def fill_revenue(rows, *older):
+    """Where Yahoo gave no revenue, use the last known one. Yearly revenue moves slowly, and without it nothing can be a candidate."""
+    known = {r["ticker"]: r["revenue"] for old in reversed(older) for r in old if r.get("revenue")}
+    out = []
+    for r in rows:
+        rev = r.get("revenue") or known.get(r["ticker"])
+        if rev and not r.get("revenue"):
+            r = {**r, "revenue": rev, "share": 100 * r["latest"] / rev, "boost": 100 * (r["latest"] - r["prior"]) / rev, "older_revenue": True}
+        out.append(r)
+    return out
+
+
 def candidates(df):
     """Contracts are at least 5% of revenue and growing, with a believable history. Biggest boost first."""
     return df[(df.share >= 5) & (df.boost > 0) & ~df.suspect].sort_values("boost", ascending=False)
