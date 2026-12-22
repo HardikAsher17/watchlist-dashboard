@@ -92,3 +92,20 @@ def test_tax_note():
     n = advice.tax_note(10, 5, 1000, d.date(2026, 12, 4))
     assert "$5,000 loss" in n and "$660" in n and "carries forward" in n and "January 4, 2027" in n
     assert advice.tax_note(5, 10, 100) is None
+
+
+def test_saved_data_falls_back_to_starter_copy(tmp_path, monkeypatch):
+    monkeypatch.setattr(rules, "HERE", tmp_path)
+    (tmp_path / "seed").mkdir()
+    (tmp_path / "seed" / "x.json").write_text('{"from": "seed"}')
+    assert rules.load_data("x.json") == {"from": "seed"} and rules.load_data("y.json") is None
+    rules.save_data("x.json", {"from": "data"})
+    assert rules.load_data("x.json") == {"from": "data"} and len(list((tmp_path / "data").iterdir())) == 1
+
+
+def test_old_market_check_is_not_used(monkeypatch):
+    import datetime as d
+    import market
+    for age, usable in ((0, True), (4, True), (5, False)):
+        monkeypatch.setattr(market, "load", lambda: {"date": str(d.date.today() - d.timedelta(days=age))})
+        assert bool(market.current()) == usable

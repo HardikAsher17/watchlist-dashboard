@@ -3,6 +3,8 @@ import datetime as dt
 import importlib.util
 import json
 import math
+import threading
+import os
 import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -36,8 +38,25 @@ DEFAULTS = {
     "max_position_pct": 25.0,  # trader-risk default
     "cash_buffer_pct": 10.0,   # trader-risk default
 }
+DOWNLOAD = threading.Lock()  # yfinance mixes up results when two downloads overlap
 SLIPPAGE = 0.001   # 0.10% worse than the quoted price on every backtest fill
 BACKTEST_YEARS = 3
+
+
+def save_data(name, obj):
+    """Write data/name in one step, so a page that is loading never reads half a file."""
+    f = HERE / "data" / name
+    f.parent.mkdir(exist_ok=True)
+    tmp = f.with_name(f"{name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(obj))
+    os.replace(tmp, f)
+
+
+def load_data(name):
+    """The latest saved copy, or the starter copy that ships with the code. None if there is neither."""
+    for f in (HERE / "data" / name, HERE / "seed" / name):
+        if f.exists():
+            return json.loads(f.read_text())
 
 
 def load_settings():
@@ -56,7 +75,8 @@ def load_watchlist():
 
 def fetch(tickers):
     """Daily bars, split-adjusted but not dividend-adjusted, so levels match a normal price chart."""
-    raw = yf.download(tickers, period="5y", auto_adjust=False, group_by="ticker", progress=False)
+    with DOWNLOAD:
+        raw = yf.download(tickers, period="5y", auto_adjust=False, group_by="ticker", progress=False)
     now = dt.datetime.now(ZoneInfo("America/New_York"))
     out = {}
     for t in tickers:

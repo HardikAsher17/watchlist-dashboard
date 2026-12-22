@@ -3,6 +3,7 @@
 market-top-detector needs the free Financial Modeling Prep key in .fmp_key,
 or in the FMP_API_KEY setting when hosted. The rest work without it.
 """
+import datetime as dt
 import json
 import os
 import shutil
@@ -12,7 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from rules import HERE, SKILLS
+from rules import HERE, SKILLS, load_data, save_data
 
 CSV = "https://tradermonty.github.io/market-breadth-analysis/market_breadth_"
 FILE = HERE / "data/market.json"
@@ -65,17 +66,23 @@ def refresh(above50=None):
             _, e = newest(d, "exposure_posture_*.json")
         raw = run("sector-analyst/scripts/analyze_sector_rotation.py", "--json")
         sectors = json.loads(raw[raw.index("{"):])
-        FILE.write_text(json.dumps({
+        save_data("market.json", {
             "breadth": b["composite"]["composite_score"], "uptrend": u["composite"]["composite_score"],
             "ceiling": e["exposure_ceiling_pct"], "verdict": e["recommendation"].replace("_", " ").lower(),
             "confidence": e["confidence"].lower(), "why": e["rationale"], "missing": [m for m in e["inputs_missing"] if m in ("regime", "top_risk")],
-            "date": sectors["meta"]["date"], "sectors": {r["sector"]: r["trend"] for r in sectors["ranking"]}}))
+            "date": sectors["meta"]["date"], "sectors": {r["sector"]: r["trend"] for r in sectors["ranking"]}})
     except Exception as err:
         return f"Market check failed ({type(err).__name__}); using the last good one."
 
 
 def load():
-    return json.loads(FILE.read_text()) if FILE.exists() else None
+    return load_data("market.json")
+
+
+def current(days=4):
+    """The market check, or None if it's too old to act on. Four days covers a long weekend."""
+    m = load()
+    return m if m and (dt.date.today() - dt.date.fromisoformat(m["date"])).days <= days else None
 
 
 def age():

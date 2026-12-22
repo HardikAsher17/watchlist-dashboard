@@ -30,7 +30,7 @@ def buy_checks(L, live, backtest, results, market, s, today=None):
         ("No results soon", days is None or days > RESULTS_DAYS,
          f"next results {results:%b %-d, %Y}" if results else "no date found, so check before you buy"),
         ("Market allows new buys", bool(market) and market["verdict"] == "new entry allowed",
-         f"exposure-coach says {market['verdict']}" if market else "no market check yet"),
+         f"exposure-coach says {market['verdict']}" if market else "no up-to-date market check yet"),
     ]
 
 

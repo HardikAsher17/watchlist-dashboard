@@ -2,6 +2,8 @@
 import datetime as dt
 import io
 import json
+import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 import requests
@@ -41,15 +43,14 @@ def refresh_screen(s, n=60):
             raise RuntimeError(f"prices for only {len(prices)} stocks")
         P = {t: L for t, L in plan(tickers, prices, s).items() if not rules.problem(L, s)}
         best = sorted(P, key=lambda t: P[t]["close"] / P[t]["buy"])[:n]
-        (DATA / "screen.json").write_text(json.dumps({"as_of": str(dt.date.today()), "tickers": best, "passed": len(P),
-                                                     "above50": round(100 * sum(p.Close.iloc[-1] > p.SMA50.iloc[-1] for p in prices.values()) / len(prices), 1)}))
+        rules.save_data("screen.json", {"as_of": str(dt.date.today()), "tickers": best, "passed": len(P),
+                                                     "above50": round(100 * sum(p.Close.iloc[-1] > p.SMA50.iloc[-1] for p in prices.values()) / len(prices), 1)})
     except Exception as e:
         return f"S&P 500 screen failed today ({type(e).__name__}); using the last good list."
 
 
 def load_screen():
-    f = DATA / "screen.json"
-    return json.loads(f.read_text()) if f.exists() else {"as_of": None, "tickers": [], "passed": 0}
+    return rules.load_data("screen.json") or {"as_of": None, "tickers": [], "passed": 0}
 
 
 def plan(tickers, prices, s):
@@ -63,25 +64,48 @@ def plan(tickers, prices, s):
     return out
 
 
-def choose(wl, con, scr, prices, s, facts=info.facts):
+def choose(wl, con, scr, prices, s, facts=info.facts_for):
     """Up to 10 stocks that are a BUY LIMIT right now: your watchlist first, then contractors, then the S&P 500."""
     cands = contracts.candidates(con).ticker.tolist() if con is not None else []
-    picks, skipped, from_contracts = {}, {}, 0
-    for t, source in [(t, "Watchlist") for t in wl] + [(t, "Contractor") for t in cands] + [(t, "S&P 500") for t in scr]:
+    picks, skipped, from_contracts, ready, known = {}, {}, 0, {}, {}
+    order = [(t, "Watchlist") for t in wl] + [(t, "Contractor") for t in cands] + [(t, "S&P 500") for t in scr]
+
+    def passes(t):
+        """Levels and backtest if the stock is a buy on price alone."""
+        if t not in ready:
+            L = plan([t], prices, s).get(t)
+            ready[t] = None
+            if L and not rules.problem(L, s):
+                # Each order is checked on its own. The page shows what buying all of them would cost.
+                rules.risk_check({t: L}, s)
+                L["backtest"] = rules.backtest(prices[t], s)
+                if L["status"] == "BUY LIMIT" and L["backtest"]["return"] > 0:
+                    ready[t] = L
+        return ready[t]
+
+    def look_up(t):
+        """Results dates are slow to fetch, so get them for the next several stocks at once."""
+        if t not in known:
+            rest = [x for x, _ in order[[x for x, _ in order].index(t):]]
+            batch = []
+            for x in dict.fromkeys(rest):
+                if len(batch) == MAX_PICKS:
+                    break
+                if x not in known and passes(x):
+                    batch.append(x)
+            known.update(facts(tuple(batch)))
+        return known[t]
+
+    for t, source in order:
         if len(picks) == MAX_PICKS:
             break
         if t in picks or t in skipped or (source == "Contractor" and from_contracts == 4):
             continue
-        L = plan([t], prices, s).get(t)
-        if L is None or rules.problem(L, s):
-            continue
-        # Each order is checked on its own. The page shows what buying all of them would cost.
-        rules.risk_check({t: L}, s)
-        L["backtest"] = rules.backtest(prices[t], s)
-        if L["status"] != "BUY LIMIT" or L["backtest"]["return"] <= 0:
+        L = passes(t)
+        if not L:
             continue
         L["live"], L["source"] = prices[t].attrs["live"], source
-        L.update(facts(t))
+        L.update(look_up(t))
         if L["live"] <= L["stop"]:
             skipped[t] = "price has fallen through the stop"
         elif L["results"] and (L["results"] - dt.date.today()).days <= RESULTS_DAYS:
@@ -113,10 +137,9 @@ def cash_note(picks, s):
 
 
 def load_contracts():
-    f = DATA / "contracts.json"
-    if not f.exists():
+    d = rules.load_data("contracts.json")
+    if not d:
         return None, None
-    d = json.loads(f.read_text())
     return pd.DataFrame(d["rows"]), d["as_of"]
 
 
@@ -129,7 +152,7 @@ def refresh_contracts():
     except Exception as e:
         return f"Contract scan failed today ({type(e).__name__}); using the last good scan if there is one."
     rows = json.loads(df.to_json(orient="records"))
-    (DATA / "contracts.json").write_text(json.dumps({"as_of": str(dt.date.today()), "rows": rows}))
+    rules.save_data("contracts.json", {"as_of": str(dt.date.today()), "rows": rows})
 
 
 def md(df):
@@ -144,8 +167,10 @@ def refresh(s):
     DATA.mkdir(exist_ok=True)
     # Contract data moves slowly, so scan it once a day.
     fresh = load_contracts()[1] == str(dt.date.today())
-    return " ".join(filter(None, [None if fresh else refresh_contracts(), refresh_screen(s),
-                                  market.refresh(load_screen().get("above50"))]))
+    with ThreadPoolExecutor(1) as pool:  # the slow scan runs alongside the rest
+        scan = None if fresh else pool.submit(refresh_contracts)
+        notes = [refresh_screen(s), market.refresh(load_screen().get("above50"))]
+        return " ".join(filter(None, [scan and scan.result(), *notes]))
 
 
 def main():
@@ -183,4 +208,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if "--data-only" in sys.argv:  # started by the dashboard
+        (DATA / "warning.txt").write_text(refresh(rules.DEFAULTS))
+    else:
+        main()

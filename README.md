@@ -22,7 +22,7 @@ python3 -m venv .venv
 2. Pick this repository, with `app.py` as the main file.
 3. Under **Advanced settings → Secrets**, add your free Financial Modeling Prep key: `FMP_API_KEY = "your key"`.
 
-The app refreshes its own data when someone opens it, at most once an hour. Nothing else needs to run.
+The app shows its last saved data at once and refreshes it in the background, at most once an hour. `seed/` is a starter copy for when a host has wiped the saved files.
 
 ## Change it
 

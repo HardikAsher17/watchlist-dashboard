@@ -98,3 +98,15 @@ def headlines(t, name=None, days=7, n=4):
                         "About": ", ".join(k for k, rx in KEYWORDS if re.search(rx, c["title"], re.I)),
                         "Source": c["provider"]["displayName"], "Link": url})
     return out[:n]
+
+
+def facts_for(tickers):
+    """{ticker: facts}, fetched together."""
+    with ThreadPoolExecutor(8) as pool:
+        return dict(zip(tickers, pool.map(facts, tickers)))
+
+
+def headlines_for(names):
+    """Headlines for ((ticker, company name), ...), fetched together."""
+    with ThreadPoolExecutor(8) as pool:
+        return [h for found in pool.map(lambda x: headlines(*x), names) for h in found]

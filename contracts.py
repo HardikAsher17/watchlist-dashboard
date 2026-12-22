@@ -37,13 +37,14 @@ def ticker_names():
 
 
 def post(path, body):
-    for attempt in range(3):
+    waits = (10, 20, 90)  # answers normally take under a second, but some hang; asking again is quicker than waiting
+    for attempt, wait in enumerate(waits):
         try:
-            r = requests.post(API + path, json=body, timeout=90)
+            r = requests.post(API + path, json=body, timeout=wait)
             r.raise_for_status()
             return r.json()
         except requests.RequestException:
-            if attempt == 2:
+            if attempt == len(waits) - 1:
                 raise
 
 

@@ -11,6 +11,7 @@ import streamlit as st
 from plotly.subplots import make_subplots
 
 import advice
+import background
 import contracts
 import info
 import market
@@ -48,19 +49,14 @@ with st.sidebar:
     st.caption("Edit watchlist.csv to change tickers." + ("" if local else " Bookmark this page to keep your settings."))
 
 
-@st.cache_resource(ttl=3600, show_spinner="Updating market data. This takes about a minute.")
-def update_data():
-    """Runs at most once an hour for all visitors, and only when nothing else has refreshed the files."""
-    return report.refresh(rules.DEFAULTS) if market.age() > 3600 else ""
-
-
-warning = update_data()
-if warning:
-    st.warning(warning)
+background.start_if_old()
+if background.warning():
+    st.warning(background.warning())
 
 fetch = st.cache_data(ttl=REFRESH, show_spinner="Getting prices")(rules.fetch)
 facts = st.cache_data(ttl=6 * 3600, show_spinner="Checking results dates")(info.facts)
-headlines = st.cache_data(ttl=REFRESH, show_spinner="Getting headlines")(info.headlines)
+facts_for = st.cache_data(ttl=6 * 3600, show_spinner="Checking results dates")(info.facts_for)
+headlines_for = st.cache_data(ttl=REFRESH, show_spinner="Getting headlines")(info.headlines_for)
 st.session_state.loaded = time.time()
 
 
@@ -70,7 +66,15 @@ def auto_refresh():
         st.rerun()
 
 
+@st.fragment(run_every=3)
+def show_new_data(version):
+    """Runs only while the background refresh does, and reloads the page as each part arrives."""
+    if background.version() != version or not background.running():
+        st.rerun()
+
+
 auto_refresh()
+updating, data_version = background.running(), background.version()
 wl = rules.load_watchlist()
 con, as_of = report.load_contracts()
 cands = contracts.candidates(con).ticker.tolist() if con is not None else []
@@ -82,7 +86,7 @@ if not prices:
 missing = [t for t in wl if t not in prices]
 if missing:
     st.warning("No price data, or under 200 days of it: " + ", ".join(missing))
-P, skipped = report.choose(wl, con, scr["tickers"], prices, s, facts)
+P, skipped = report.choose(wl, con, scr["tickers"], prices, s, facts_for)
 
 MONEY = {c: st.column_config.NumberColumn(format="$%.2f") for c in ("Price now", "Buy limit", "Stop", "Sell limit")}
 PCT = {c: st.column_config.NumberColumn(format="%.1f%%") for c in
@@ -209,7 +213,13 @@ st.caption(f"Updated {dt.datetime.now(ZoneInfo(st.context.timezone or 'America/N
 TABS = ["Today's 10", "Search", "Ticker detail", "Options", "Government contracts"]
 # A saved link with a ticker opens on Search. Decided once, or the tab would jump while you use the page.
 first = st.session_state.setdefault("first_tab", "Search" if "t" in st.query_params else TABS[0])
-today, find, detail, opts, gov = st.tabs(TABS, default=first)
+if updating:
+    st.info(f"Showing saved market data from {m['date'] if m else 'earlier'} while new data loads. Prices are current. This page updates itself.",
+            icon=":material/sync:")
+    show_new_data(data_version)
+elif not market.current():
+    st.warning(f"The market data is from {m['date'] if m else 'an unknown date'} and couldn't be updated. The page tries again every hour.")
+today, find, detail, opts, gov = st.tabs(TABS, default=first, key="tab", on_change="rerun")
 st.caption(report.NOTE)  # below every tab
 
 with today:
@@ -242,7 +252,7 @@ with today:
     for t, why in skipped.items():
         st.caption(f"Left out {t}: {why}.")
     st.caption(report.ODDS)
-    news = [h for t, L in P.items() for h in headlines(t, L.get("name"))]
+    news = headlines_for(tuple((t, L.get("name")) for t, L in P.items()))
     st.subheader("Latest headlines")
     if news:
         with st.container(key="wide_news"):
@@ -289,7 +299,8 @@ with opts:
     st.write("Two ways to use options with today's levels. **Sell a put** at or below the buy limit: you're paid now, and if the price "
              "falls to the strike you buy 100 shares at it. **Sell a call** at or above the sell limit on 100 shares you own: you're paid "
              "now, and if the price rises past the strike your shares are sold at it.")
-    O = {t: option_ideas(t, L["buy"], L["sell"], L["live"], L.get("results"), s["account"], s["max_position_pct"]) for t, L in P.items()}
+    # Option prices take a few seconds, so they load only when this tab is open.
+    O = {t: option_ideas(t, L["buy"], L["sell"], L["live"], L.get("results"), s["account"], s["max_position_pct"]) for t, L in P.items()} if opts.open else {}
     side = st.segmented_control("Trade", ["put", "call"], default="put", required=True, key="side",
                                 format_func={"put": "Sell a put (cash-secured)", "call": "Sell a call (covered)"}.get)
     df = {"put": options.puts_table, "call": options.calls_table}[side](O)
@@ -396,7 +407,7 @@ def search():
         chart(df, [("You paid", cost), ("Trailing stop", trail)] + ([("Sell limit", L["sell"])] if L else []), f"search_{t}")
         formula_table(advice.holding_formulas(df, live, L, s, trail))
         return
-    checks = advice.buy_checks(L, live, test, f["results"], market.load(), s)
+    checks = advice.buy_checks(L, live, test, f["results"], market.current(), s)
     failed = [n for n, ok, _ in checks if not ok]
     if failed:
         st.warning(f"**WAIT**: {len(failed)} of {len(checks)} checks failed ({', '.join(failed).lower()}).")
