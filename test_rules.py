@@ -193,3 +193,56 @@ def test_backup_facts_when_yahoo_refuses(monkeypatch):
     assert str(info.facts("X", {"results": soon, "sector": "Energy", "name": "X Co"})["results"]) == soon
     f = info.facts("X", {"results": past, "sector": "Energy", "name": "X Co"})
     assert f == {"results": None, "sector": "Energy", "name": "X Co"} and info.status["Yahoo company details"][0] is False
+
+
+def page(text):
+    """A statement page as the PDF reader gives it, with every character 6 points wide."""
+    import re
+    out = []
+    for k, row in enumerate(text.strip("\n").split("\n")):
+        words = [{"text": m.group(), "x0": m.start() * 6, "x1": m.end() * 6} for m in re.finditer(r"\S+", row)]
+        if words:
+            out.append({"mid": k * 12.0, "height": 9.0, "words": words, "text": " ".join(w["text"] for w in words)})
+    return out
+
+
+def test_statement_reader():
+    import statement
+    rows = statement.parse([page("""
+Symbol    Description                  Quantity      Price     Market Value     Cost Basis     Gain/Loss
+ACHR      ARCHER AVIATION                   300       7.50         2,250.00       1,836.00        414.00
+APLD      APPLIED DIGITAL                    10      10.53           105.30         161.70       (56.40)
+SWVXX     SCHWAB MONEY FUND                 100       1.00           100.00         100.00          0.00
+AAPL      01/15/2027 Call 350                 1       4.00           400.00         300.00        100.00
+Total                                                              2,855.30       2,397.70
+
+Date        Symbol    Quantity      Price      Settle Amount
+12/01/2026  MSFT             5     400.00         (2,000.00)
+"""), page("""
+Description                    Quantity        Price       Ending Value      Average Cost     Total Cost
+                               Nov 30, 2026
+APPLE INC (AAPL)                     10       341.00           3,410.00            200.00       2,000.00
+NVIDIA CORP                           4       180.00             720.00            100.00         999.00
+APPLIED DIGITAL (APLD)               10        10.53             105.30             16.17         161.70
+""")], lambda: {"NVIDIA": "NVDA"})
+    assert [(r["Ticker"], r["Shares"], r["Paid per share"]) for r in rows] == [
+        ("ACHR", 300, 6.12), ("APLD", 10, 16.17), ("AAPL", 10, 200), ("NVDA", 4, 100)]
+    assert "Check this" in rows[3]["How it was read"]
+
+
+def test_statement_without_cost_or_text():
+    import io
+    import pypdfium2
+    import pytest
+    import statement
+    rows = statement.parse([page("""
+Securities Held     Symbol   Qty      Price      Mkt Value
+Archer Aviation     ACHR     300      $7.50      $2,250.00
+""")])
+    assert rows[0]["Ticker"] == "ACHR" and rows[0]["Paid per share"] is None and "Type it in" in rows[0]["How it was read"]
+    blank, f = pypdfium2.PdfDocument.new(), io.BytesIO()
+    blank.new_page(600, 800)
+    blank.save(f)
+    for data, why in ((f.getvalue(), "scan"), (b"not a pdf", "couldn't be read")):
+        with pytest.raises(statement.Unreadable, match=why):
+            statement.read(data)

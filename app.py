@@ -35,6 +35,7 @@ with import_lock():
     import options
     import report
     import rules
+    import statement
     import track
     import ui
     for n, t in OWN.items():
@@ -394,6 +395,64 @@ def set_lots(lots, reset=False):
         holdings.save(own)
 
 
+def from_pdf():
+    """Read a broker's statement, let the user correct what was found, then add it. Nothing is saved until they press the button."""
+    v = st.session_state.setdefault("pdf_version", 0)
+    st.caption("Upload a statement or positions page from your broker. You check what was found before it's added. Options, cash and money market funds are skipped. "
+               + ("The file is read on this computer and isn't kept." if local else
+                  "The file goes to the server running this app, is read in memory and isn't kept. To keep it on your own computer, use the local version."))
+    up = st.file_uploader("PDF statement", "pdf", key=f"pdf_{v}", max_upload_size=statement.MAX_MB)
+    if not up:
+        return
+    password = st.session_state.get(f"pdf_pw_{v}", "")
+    # Once a file has been read, keep the result: the password box goes away and Streamlit then forgets what was typed.
+    seen, result = st.session_state.get("pdf_read", (None, None))
+    if seen != (up.file_id, password) and not (seen and seen[0] == up.file_id and not isinstance(result, str)):
+        with st.spinner("Reading the statement"):
+            try:
+                result = statement.read(up.getvalue(), password, ticker_names)
+            except statement.Unreadable as e:
+                result = str(e)
+        st.session_state.pdf_read = ((up.file_id, password), result)
+    result = st.session_state.pdf_read[1]
+    if isinstance(result, str):
+        st.error(result)
+        if "password" in result:
+            st.text_input("PDF password", type="password", key=f"pdf_pw_{v}")
+        return
+    rows, retirement = result
+    if not rows:
+        st.error("No table of holdings was found. Try a monthly statement or a positions page, or add your stocks by hand.")
+        return
+    have = {(x["Ticker"], x["Shares"]) for x in own["lots"]}
+    start = pd.DataFrame(rows)
+    start.insert(0, "Add", [(r["Ticker"], r["Shares"]) not in have for r in rows])
+    start["Taxable"], start["Bought"] = not retirement, pd.to_datetime(start.Bought)
+    start = start.astype({"Ticker": "object", "Paid per share": "float"})[["Add", "Ticker", "Shares", "Paid per share", "Bought", "Taxable", "Name", "How it was read"]]
+    st.write(f"**Found {len(rows)}.** Check each row against your statement and fix anything that's wrong.")
+    if retirement:
+        st.caption("This looks like a retirement account, so Taxable is unticked. Losses there don't count for tax.")
+    if not start.Add.all():
+        st.caption("Stocks already in your list with the same number of shares are unticked.")
+    df = st.data_editor(start, hide_index=True, width="stretch", key=f"pdf_rows_{v}_{up.file_id}", disabled=["Name", "How it was read"], column_config={
+        "Shares": st.column_config.NumberColumn(min_value=0.0, format="%g"), "Paid per share": st.column_config.NumberColumn(min_value=0.0, format="$%.2f"),
+        "Bought": st.column_config.DateColumn(format="MMM D, YYYY"), "Taxable": st.column_config.CheckboxColumn("Taxable account")})
+    for i in df.index[df.Add & start["How it was read"].str.contains("Check this")]:
+        st.warning(f"**{df.Ticker[i] or start.Name[i]}:** {start['How it was read'][i]}.".replace("$", "\\$"))
+    got, bad = holdings.clean(df[df.Add][holdings.COLUMNS])
+    if bad:
+        st.warning(f"{bad} ticked row{'s need' if bad > 1 else ' needs'} a ticker or what you paid. Fill in the blanks, or untick "
+                   f"{'them' if bad > 1 else 'it'}.")
+    if st.button(f"Add {len(got)} to my holdings", type="primary", disabled=not got or bad > 0, key="pdf_add"):
+        set_lots(own["lots"] + got, reset=True)
+        st.session_state.pdf_version = v + 1
+        st.session_state.pop("pdf_read", None)
+        st.rerun()
+
+
+ticker_names = st.cache_data(ttl=86400, show_spinner=False)(contracts.ticker_names)
+
+
 def my_holdings():
     if "lots_start" not in st.session_state:
         st.session_state.lots_start = holdings.frame(own["lots"])
@@ -455,6 +514,8 @@ def my_holdings():
                     set_lots(lots + got, reset=True)
                     st.rerun()
                 st.error("Enter a US ticker, the number of shares and what you paid per share.")
+    with st.expander("Add from a PDF statement"):
+        from_pdf()
     with st.expander("Edit or remove stocks", expanded=False):
         df = st.data_editor(st.session_state.lots_start, num_rows="dynamic", hide_index=True, width="stretch",
                             key=f"lots_{st.session_state.get('lots_version', 0)}", column_config={
