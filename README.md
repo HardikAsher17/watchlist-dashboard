@@ -26,7 +26,7 @@ The app shows its last saved data at once and refreshes it in the background, at
 
 ## Change it
 
-- Sidebar: your watchlist and risk settings. `watchlist.csv` is only the starter list
+- Watchlist tab: your tickers. Menu: your risk settings. `watchlist.csv` is only the starter list
 - `data/holdings.json`: your holdings, saved only on your computer and never committed. Add stocks by hand or from a PDF statement (`statement.py`), which is read in memory and not kept
 - `rules.py`: the trading rule, position size and backtest
 - `ui.py` and `.streamlit/config.toml`: colors and layout

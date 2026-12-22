@@ -177,3 +177,12 @@ def footer(note):
 
 def welcome():
     return "<div class='welcome'><i></i><h1>Analyst<b>IQ</b></h1><p>Buy, hold or sell checks for US stocks, with the reasons behind each one.</p></div>"
+
+
+def watch_card(r):
+    money = lambda v: "n/a" if v is None else f"${v:,.2f}"
+    yes = r["In Today's 10"] == "Yes"
+    return (f"<div class='card'><div class='top'><div>{escape(r['Ticker'])}</div><div>{money(r['Price now'])}</div></div>"
+            f"<div class='nums'><div><span>Buy limit</span>{money(r['Buy limit'])}</div><div><span>Stop</span>{money(r['Stop'])}</div>"
+            f"<div><span>Sell limit</span>{money(r['Sell limit'])}</div></div>"
+            f"<div class='more' style='margin-top:8px'>{'' if yes else 'Not in today’s list: '}{escape(r['Why'] if yes else r['Why'][0].lower() + r['Why'][1:])}</div></div>")

@@ -49,7 +49,7 @@ REFRESH = 900  # seconds
 st.set_page_config("AnalystIQ", str(Path(__file__).parent / "assets/logo.png"), layout="wide")
 dark = st.context.theme.type == "dark"
 st.html(ui.css(dark))
-TABS = ["Today's 10", "My holdings", "Search", "Ticker detail", "Options", "Track record", "Government contracts"]
+TABS = ["Today's 10", "Watchlist", "My holdings", "Search", "Ticker detail", "Options", "Track record", "Government contracts"]
 
 
 st.session_state.setdefault("visit", 0)
@@ -138,28 +138,21 @@ with menu.expander("Risk settings", icon=":material/tune:"):
         else:
             keep = {k: v for k, v in st.query_params.items() if k not in rules.DEFAULTS}
             st.query_params.from_dict(keep | {k: v for k, v in s.items() if v != rules.DEFAULTS[k]})
-with st.sidebar:
-    st.header("Your watchlist")
-    if "watchlist" not in st.session_state:
-        st.session_state.watchlist = (
-            account[0]["watchlist"] if account and "watchlist" in account[0] else rules.load_watchlist() if local or "w" not in st.query_params
-            else [t for t in map(rules.ticker, st.query_params["w"].split(",")) if t])
-    typed = st.multiselect("Tickers", st.session_state.watchlist, key="watchlist", accept_new_options=True, label_visibility="collapsed",
-                           placeholder="Type a ticker, then Enter")
-    wl = list(dict.fromkeys(filter(None, map(rules.ticker, typed))))
-    if len(typed) != len(wl):
-        st.caption("Skipped repeats and anything that isn't a US ticker.")
-    # Save only what was changed here, so an older browser tab can't overwrite newer changes.
-    if place != "session" and wl != st.session_state.setdefault("watchlist_saved", wl):
-        if place == "file" or save_account(watchlist=wl):
-            if local:  # the daily report reads this file
-                rules.save_data("watchlist.json", wl)
-            st.session_state.watchlist_saved = wl
-    elif place == "session" and not local and wl != (st.query_params["w"].split(",") if "w" in st.query_params else rules.load_watchlist()):
-        st.query_params["w"] = ",".join(wl)
-    st.caption("These are checked first for Today's 10." + {
-        "file": "", "account": " Saved to your account." + ("" if local else " Bookmark this page to keep your risk settings."),
-        "session": " Bookmark this page to keep your settings and watchlist."}[place])
+# The Watchlist tab edits this list. It is read and saved here because everything below depends on it.
+if "watchlist" not in st.session_state:
+    st.session_state.watchlist = (
+        account[0]["watchlist"] if account and "watchlist" in account[0] else rules.load_watchlist() if local or "w" not in st.query_params
+        else [t for t in map(rules.ticker, st.query_params["w"].split(",")) if t])
+typed = st.session_state.watchlist
+wl = list(dict.fromkeys(filter(None, map(rules.ticker, typed))))
+# Save only what was changed here, so an older browser tab can't overwrite newer changes.
+if place != "session" and wl != st.session_state.setdefault("watchlist_saved", wl):
+    if place == "file" or save_account(watchlist=wl):
+        if local:  # the daily report reads this file
+            rules.save_data("watchlist.json", wl)
+        st.session_state.watchlist_saved = wl
+elif place == "session" and not local and wl != (st.query_params["w"].split(",") if "w" in st.query_params else rules.load_watchlist()):
+    st.query_params["w"] = ",".join(wl)
 
 
 background.start_if_old()
@@ -353,7 +346,6 @@ with menu_top:
         st.download_button("Download today's list", report.table(P).to_csv(index=False), f"watchlist-{dt.date.today()}.csv", "text/csv",
                            icon=":material/download:", width="stretch")
 with menu:
-    st.caption("Your watchlist is in the sidebar. Open it with the arrow at the top left.")
     st.markdown("**Data sources**")
     for name, (ok, when) in sorted(info.status.items()):
         st.caption(f"{':material/check_circle:' if ok else ':material/error:'} {name}: {'working' if ok else 'not answering'}, "
@@ -384,7 +376,7 @@ if updating:
     show_new_data(data_version)
 elif not market.current():
     st.warning(f"The market data is from {m['date'] if m else 'an unknown date'} and couldn't be updated. The page tries again every hour.")
-today, hold, find, detail, opts, record, gov = st.tabs(TABS, key="tab", on_change="rerun")
+today, watch, hold, find, detail, opts, record, gov = st.tabs(TABS, key="tab", on_change="rerun")
 if find.open:
     st.query_params["tab"] = "search"
 else:
@@ -672,6 +664,53 @@ def my_holdings():
                 "session": "Not saved: your holdings disappear when you close this page. "
                            + ("Sign in to save them." if accounts.configured() and not user else "Download the file to load it again next time.")}[place])
 
+
+def why_not(t):
+    """Why a watchlist stock is or isn't in Today's 10."""
+    if t in P:
+        return "In today's list"
+    if t in skipped:
+        return skipped[t]
+    if t not in prices:
+        return "no prices, or under 200 days of them"
+    L = report.plan([t], prices, s).get(t)
+    if not L:
+        return "it moves so much that the stop would be at or below $0"
+    if rules.problem(L, s):
+        return rules.problem(L, s)
+    rules.risk_check({t: L}, s)
+    if L["status"] != "BUY LIMIT":
+        return L["why"]
+    return "the rule lost money on it in the backtest" if rules.backtest(prices[t], s)["return"] <= 0 else "today's list is full"
+
+
+def my_watchlist():
+    st.subheader("Your watchlist")
+    typed = st.multiselect("Add or remove stocks", st.session_state.watchlist, key="watchlist", accept_new_options=True,
+                           placeholder="Type a ticker, then Enter")
+    if len(typed) != len(wl):
+        st.caption("Skipped repeats and anything that isn't a US ticker.")
+    st.caption("These are checked first for Today's 10." + {
+        "file": "", "account": " Saved to your account." + ("" if local else " Bookmark this page to keep your risk settings."),
+        "session": " Bookmark this page to keep your settings and watchlist."}[place])
+    if not wl:
+        st.write("Your watchlist is empty. Type a ticker above to add one.")
+        return
+    rows = []
+    for t in wl:
+        L = report.plan([t], prices, s).get(t) if t in prices else None
+        reason = why_not(t)
+        rows.append({"Ticker": t, "Price now": prices[t].attrs["live"] if t in prices else None, "In Today's 10": "Yes" if t in P else "No",
+                     "Why": reason[0].upper() + reason[1:], "Buy limit": L and L["buy"], "Stop": L and L["stop"], "Sell limit": L and L["sell"]})
+    with st.container(key="wide_watch"):
+        show(pd.DataFrame(rows))
+    with st.container(key="narrow_watch"):
+        st.html("".join(ui.watch_card(r) for r in rows))
+    st.caption("The levels are worked out for every stock, including ones that fail the checks. To check the news too, look a stock up in Search.")
+
+
+with watch:
+    my_watchlist()
 
 with hold:
     my_holdings()
