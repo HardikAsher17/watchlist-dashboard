@@ -32,6 +32,7 @@ with import_lock():
     import holdings
     import info
     import market
+    import newscheck
     import options
     import report
     import rules
@@ -611,6 +612,48 @@ def use_pick():
     st.session_state.search = st.session_state.pick
 
 
+check_news = st.cache_data(ttl=REFRESH, show_spinner="Checking the news")(newscheck.check)
+
+
+def show_news(t, n):
+    st.subheader("News")
+    box = {"serious": st.error, "bad": st.warning, "mixed": st.info, "unknown": st.warning, "good": st.success}.get(n["answer"], st.info)
+    text = newscheck.sentence(n)
+    box(f"{text[0].upper()}{text[1:]}.".replace("$", "\\$"))
+    label = {"serious": "Serious", "bad": "Bad", "good": "Good", "note": "Not counted"}
+    counted = [x for x in n["items"] if x["level"] != "note"]
+    rest = sorted((x for x in n["items"] if x["level"] == "note"), key=lambda x: x["date"], reverse=True)
+
+    def listing(items, key):
+        with st.container(key=f"wide_{key}"):
+            st.dataframe(pd.DataFrame([{"Date": x["date"], "Read as": label[x["level"]], "About": x["topic"], "Headline": x["title"], "Source": x["source"],
+                                        "Link": x["link"]} for x in items]), hide_index=True, width="stretch",
+                         column_config={"Link": st.column_config.LinkColumn(display_text="Open"), "Headline": st.column_config.TextColumn(width="large")})
+        with st.container(key=f"narrow_{key}"):
+            st.html("".join(f"<p><b>{label[x['level']]}</b> <a href='{escape(x['link'] or '')}' target='_blank'>{escape(x['title'])}</a>"
+                            f"<br><small>{x['date']:%b %-d} · {escape(x['source'])}</small></p>" for x in items))
+    if counted:
+        listing(counted, "searchnews")
+    if rest:
+        with st.expander(f"{len(rest)} more that didn't count"):
+            listing(rest[:40], "searchrest")
+    since = max(n["oldest"], dt.date.today() - dt.timedelta(days=newscheck.DAYS)) if n["oldest"] else None
+    st.caption((f"Read {n['headlines']} headlines naming the company since {since:%B %-d}" if n["answer"] != "unknown" else "Yahoo returned no headlines")
+               + (f", and its SEC filings from the last {newscheck.FILING_DAYS} days. " if n["filings"] else ". Its SEC filings couldn't be checked. ")
+               + "This matches words in headlines, so it can miss or misread a story. Several stories on one event count once. Opinion pieces, "
+                 "questions and price moves don't count. Open the ones that matter before you decide.")
+
+
+def show_history(h):
+    st.subheader("Past performance")
+    pct = lambda v: "n/a" if v is None else f"{v:+.1f}%"
+    st.html(ui.tiles([("Past year", pct(h["year"]), "price change"), ("S&P 500 fund", pct(h["fund_year"]), "over the same year"),
+                      ("Deepest fall", pct(h["worst"]), f"from a high, in {h['years']:.0f} years of prices"), ("Below its high", pct(h["from_high"]), "where it is now")]))
+    st.dataframe(pd.DataFrame(h["rows"], columns=["Period", "This stock %", "S&P 500 fund %"]), hide_index=True, width="stretch",
+                 column_config={c: st.column_config.NumberColumn(format="%.1f%%") for c in ("This stock %", "S&P 500 fund %")})
+    st.caption(advice.HISTORY_RECORD + " Dividends are left out.")
+
+
 def search():
     q = st.query_params
     a, b, c = st.columns(3)
@@ -641,22 +684,27 @@ def search():
         elif q.get(k) != str(v):
             q[k] = str(v)
 
-    df = prices[t] if t in prices else fetch([t]).get(t)
+    got = fetch([track.FUND] if t in prices else [track.FUND, t])
+    df, fund = prices.get(t, got.get(t)), got.get(track.FUND)
     if df is None:
         st.error(f"No prices for {t}, or under 200 days of them. Check the symbol.")
         return
     live, L, f = df.attrs["live"], report.plan([t], {t: df}, s).get(t), facts(t)
-    test = rules.backtest(df, s)
+    test, news, past = rules.backtest(df, s), check_news(t, f["name"], dt.date.today()), advice.history(df, fund)
     st.subheader(f"{f['name'] or t} ({t})")
     if cost:
         verdict, why, trail = advice.holding(df, live, L, s)
-        box = {"SELL": st.error, "TRIM": st.warning}.get(verdict) or (st.warning if live < trail else st.success)
+        verdict, why = advice.with_news(verdict, why, news)
+        careful = live < trail or news["answer"] in ("serious", "bad", "unknown")
+        box = {"SELL": st.error, "TRIM": st.warning}.get(verdict) or (st.warning if careful else st.success)
         box(f"**{verdict}**: {why}.".replace("$", "\\$"))
         gain = f"{(live / cost - 1) * 100:+.1f}%"
         if shares:
             gain = f"{'-' if live < cost else '+'}${abs(live - cost) * shares:,.0f} ({gain})"
         metrics([("Price now", f"${live:,.2f}"), ("You paid", f"${cost:,.2f}"), ("Gain or loss", gain), ("Trailing stop", f"${trail:,.2f}")]
                 + ([("Sell limit", f"${L['sell']:,.2f}")] if L else []), "search")
+        show_news(t, news)
+        show_history(past)
         if f["results"]:
             st.write(f"Next results: {f['results']:%B %-d, %Y}. The price can jump past your stop that day.")
         st.caption(advice.RECORD)
@@ -668,17 +716,22 @@ def search():
         chart(df, [("You paid", cost), ("Trailing stop", trail)] + ([("Sell limit", L["sell"])] if L else []), f"search_{t}")
         formula_table(advice.holding_formulas(df, live, L, s, trail))
         return
-    checks = advice.buy_checks(L, live, test, f["results"], market.current(), s)
+    checks = advice.buy_checks(L, live, test, f["results"], market.current(), s, news, past)
     failed = [n for n, ok, _ in checks if not ok]
     if failed:
-        st.warning(f"**WAIT**: {len(failed)} of {len(checks)} checks failed ({', '.join(failed).lower()}).")
+        lead = newscheck.sentence(news)
+        lead = f"{lead[0].upper()}{lead[1:]}. " if "News" in failed else ""
+        st.warning(f"**WAIT**: {lead}{len(failed)} of {len(checks)} checks failed ({', '.join(failed).lower()}).")
     else:
         st.success(f"**BUY** on a limit of \\${L['buy']:,.2f}, up to {L['shares']} shares. All {len(checks)} checks passed.")
     if L:
         level_metrics(L | {"live": live}, "search")
+    show_news(t, news)
+    show_history(past)
+    st.subheader("All checks")
     st.table(pd.DataFrame([(n, "Pass" if ok else "Fail", d.replace("$", "\\$")) for n, ok, d in checks],
                           columns=["Check", "Result", "Detail"]).set_index("Check"))
-    st.caption("Today's 10 uses the same checks, except that a weak market shows as a warning there and as WAIT here.")
+    st.caption("Today's 10 doesn't use the news or past-year checks, and there a weak market is only a warning. So a stock on that list can still be WAIT here.")
     chart(df, levels_on(L) if L else [], f"search_{t}")
     if L:
         formula_table(rules.formulas(df.iloc[-1], L, s))

@@ -34,3 +34,5 @@ The app shows its last saved data at once and refreshes it in the background, at
 - `.fmp_key`: your Financial Modeling Prep key when running locally (never committed)
 
 `skills/` contains MIT-licensed code by TraderMonty and Jake Schincariol. See `skills/licenses`.
+
+The Search tab checks news first (`newscheck.py`: Yahoo headlines and the company's SEC 8-K filings), then past performance, then the price rules. It matches words in headlines, so read the stories before acting.

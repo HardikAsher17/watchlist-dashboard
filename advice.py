@@ -1,6 +1,9 @@
 """BUY or WAIT for a stock you're considering; HOLD, TRIM or SELL for one you own. Rules only, no forecasts."""
 import datetime as dt
 
+import pandas as pd
+
+import newscheck
 import rules
 
 RESULTS_DAYS = 7     # same as Today's 10
@@ -14,12 +17,49 @@ RECORD = ("SELL limits your risk; it doesn't predict a fall. In a 2006–2026 te
           "The test leaves out companies that dropped out of the S&P 500, so the real risk is higher, especially for small companies.")
 
 
-def buy_checks(L, live, backtest, results, market, s, today=None):
-    """[(check, passed, detail)]. Every one must pass for BUY."""
+# 225 S&P 500 members that joined before 2007, weekly from 2006 to 2026, price change over the next 63 trading days.
+HISTORY_RECORD = ("Past performance is a weak guide. In a 2006–2026 test of 225 large stocks that were above their 200-day average, 4.9% of those "
+                  "down over the past year fell 20% or more in the next three months, against 3.2% of those that were up. Beating the S&P 500 over the "
+                  "past year made almost no difference, so it's shown but not used. The test "
+                  "leaves out companies that dropped out of the index.")
+PERIODS = [("1 month", 1), ("3 months", 3), ("6 months", 6), ("1 year", 12), ("3 years", 36), ("5 years", 60)]
+
+
+def history(df, fund):
+    """Price change over each period next to the S&P 500 fund, and the deepest fall. A period without enough prices is None."""
+    def change(x, months):
+        start = x.index[-1] - pd.DateOffset(months=months)
+        if x.index[0] > start + pd.Timedelta(days=7):
+            return None
+        return (x.attrs["live"] / float(x.Close.iloc[max(x.index.searchsorted(start, side="right") - 1, 0)]) - 1) * 100
+    rows = [(name, change(df, m), change(fund, m) if fund is not None else None) for name, m in PERIODS]
+    close = pd.concat([df.Close, pd.Series([df.attrs["live"]])], ignore_index=True)
+    return {"rows": rows, "year": dict((r[0], r[1]) for r in rows)["1 year"], "fund_year": dict((r[0], r[2]) for r in rows)["1 year"],
+            "worst": float((close / close.cummax() - 1).min() * 100), "from_high": float((close.iloc[-1] / close.max() - 1) * 100),
+            "years": (df.index[-1] - df.index[0]).days / 365.25}
+
+
+def with_news(verdict, why, news):
+    """What the news does to a verdict on a stock you own. Only a filing the company made itself can change it to SELL."""
+    if news["sell"]:
+        return "SELL", f"the company told the SEC on {news['sell'][0]['date']:%B %-d, %Y}: {news['sell'][0]['topic']}. Before that, {why}"
+    if news["answer"] in ("serious", "bad"):
+        return verdict, f"{why}. Read the news first: {newscheck.sentence(news)}"
+    if news["answer"] == "unknown":
+        return verdict, f"{why}. The news couldn't be checked, so look it up before you act"
+    return verdict, why
+
+
+def buy_checks(L, live, backtest, results, market, s, news, past, today=None):
+    """[(check, passed, detail)]. Every one must pass for BUY. News comes first."""
+    first = [("News", news["answer"] in ("mixed", "good", "quiet"), newscheck.sentence(news)),
+             ("Up over the past year", past["year"] is not None and past["year"] > 0,
+              "there isn't a full year of prices" if past["year"] is None else f"{past['year']:+.1f}%"
+              + (f"; the S&P 500 fund did {past['fund_year']:+.1f}%" if past["fund_year"] is not None else ""))]
     if L is None:
-        return [("Stop price", False, "it moves so much that the stop would be at or below $0")]
+        return first + [("Stop price", False, "it moves so much that the stop would be at or below $0")]
     days = (results - (today or dt.date.today())).days if results else None
-    return [
+    return first + [
         ("Uptrend", L["uptrend"], f"last close ${L['close']:,.2f} is {'above' if L['uptrend'] else 'below'} its 200-day average"),
         ("Big enough target", rules.target_pct(L) >= s["min_target_pct"],
          f"sell limit is {rules.target_pct(L):.1f}% above the buy limit; you asked for {s['min_target_pct']:g}%"),

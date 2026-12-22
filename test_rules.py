@@ -78,7 +78,11 @@ def test_buy_checks_block_on_each_rule():
     import advice
     L = {"uptrend": True, "close": 100, "buy": 98, "stop": 90, "sell": 114, "shares": 5}
     bt, ok, day = {"return": 5, "trades": 9}, {"verdict": "new entry allowed"}, d.date(2026, 12, 7)
-    failed = lambda L=L, live=100, bt=bt, res=None, m=ok: [n for n, p, _ in advice.buy_checks(L, live, bt, res, m, S, day) if not p]
+    news = lambda a: {"answer": a, "serious": [], "bad": ["recall"], "good": ["approval"], "sell": []}
+    failed = lambda L=L, live=100, bt=bt, res=None, m=ok, n="quiet", y=5: [
+        c for c, p, _ in advice.buy_checks(L, live, bt, res, m, S, news(n), {"year": y, "fund_year": 9}, day) if not p]
+    assert all(failed(n=a) == ["News"] for a in ("serious", "bad", "unknown")) and failed(n="mixed") == failed(n="good") == []
+    assert failed(y=-1) == failed(y=None) == ["Up over the past year"]
     assert failed() == []
     assert failed(res=d.date(2026, 12, 14)) == ["No results soon"] and failed(res=d.date(2026, 12, 15)) == []
     assert failed(m={"verdict": "reduce only"}) == failed(m=None) == ["Market allows new buys"]
@@ -246,3 +250,53 @@ Archer Aviation     ACHR     300      $7.50      $2,250.00
     for data, why in ((f.getvalue(), "scan"), (b"not a pdf", "couldn't be read")):
         with pytest.raises(statement.Unreadable, match=why):
             statement.read(data)
+
+
+def test_headlines_are_read_correctly():
+    import newscheck as n
+    cases = [  # real headlines from December 2026, and made-up ones for the rare serious events
+        ("NVDA", "NVIDIA Corporation", "S&P cuts Nvidia\u2019s credit rating, warns of another downgrade over China risks", "bad"),
+        ("F", "Ford Motor Company", "Ford recalls over 340,000 US Mustangs over faulty passenger airbags", "bad"),
+        ("INTC", "Intel Corporation", "Wells Fargo Just Cut Its Intel Target From $80 to $50", "bad"),
+        ("UNH", "UnitedHealth Group", "UnitedHealth wins dismissal of DOJ Medicare fraud case", "good"),
+        ("AMTM", "Amentum Holdings, Inc.", "Amentum surges on earnings beat and buyback program", "good"),
+        ("LCID", "Lucid Group, Inc.", "Lucid Diagnostics (LUCD) Upgraded to Buy: Here's What You Should Know", "note"),
+        ("APLD", "Applied Digital Corporation", "Applied Digital sues rival Nscale\u2019s CRO over alleged trade secret theft, FT says", "note"),
+        ("PFE", "Pfizer, Inc.", "Is There A Risk Pfizer Stock Holders Are Missing?", "note"),
+        ("ACHR", "Archer Aviation Inc.", "Archer Aviation Sinks 8%, Joby Down 7% as Air Taxi Selloff Deepens", "note"),
+        ("XYZ", "Acme Corp", "Acme files for Chapter 11 bankruptcy protection", "serious"),
+        ("XYZ", "Acme Corp", "Acme to restate 2025 financial results after audit", "serious"),
+        ("XYZ", "Acme Corp", "SEC charges Acme and its former CFO", "serious")]
+    for t, name, title, want in cases:
+        assert n.judge(title, n.names(t, name), t)[0] == want, title
+    assert not n.names("AMAT", "Applied Materials, Inc.").search("Applied Digital Raises Outlook")
+    assert not n.names("SMCI", "Super Micro Computer, Inc.").search("Super Bowl ads")
+
+
+def test_news_answer():
+    import datetime as d
+    import advice
+    import newscheck as n
+    x = lambda level, topic, **k: {"level": level, "topic": topic, "date": d.date(2026, 12, 1), "title": "", **k}
+    ans = lambda s, f=(), seen=50: n.combine(s, list(f), d.date(2026, 11, 1), seen)["answer"]
+    assert ans([x("bad", "recall")] * 5 + [x("good", "a"), x("good", "b")]) == "mixed"  # five stories, one event
+    assert ans([x("bad", "recall")]) == "bad" and ans([x("bad", "recall"), x("good", "a")]) == "mixed"
+    assert ans([x("serious", "fraud"), x("good", "a"), x("good", "b")]) == "serious"
+    assert ans([]) == "quiet" and ans([], seen=0) == ans(None, seen=0) == "unknown"
+    filed = [x("serious", "bankruptcy", item="1.03")]
+    assert ans(None, filed) == "serious"
+    assert advice.with_news("HOLD", "why", n.combine([], filed, None, 50))[0] == "SELL"
+    v, why = advice.with_news("HOLD", "why", n.combine([x("serious", "fraud")], [], None, 50))
+    assert v == "HOLD" and "Read the news first" in why
+    assert "couldn't be checked" in advice.with_news("HOLD", "why", n.combine(None, None))[1]
+
+
+def test_past_performance():
+    import advice
+    a, b = frame_with_live(1), frame_with_live(2)
+    h = advice.history(a, b)
+    then = a.Close[:a.index[-1] - pd.DateOffset(years=1)].iloc[-1]
+    assert abs(h["year"] - (a.attrs["live"] / then - 1) * 100) < 1e-9 and h["worst"] < 0
+    young = a.iloc[-220:]
+    young.attrs["live"] = 1.0
+    assert advice.history(young, None)["year"] is None
