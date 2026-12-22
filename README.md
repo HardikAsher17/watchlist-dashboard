@@ -1,4 +1,4 @@
-# Watchlist dashboard
+# AnalystIQ
 
 Up to 10 US stocks with a suggested buy limit, stop, sell limit and position size, plus a 3-year backtest of the same rule.
 An Options tab suggests selling a put at the buy limit and a call at the sell limit, priced from Yahoo's option chains.
@@ -39,7 +39,7 @@ The Search tab checks news first (`newscheck.py`: Yahoo headlines and the compan
 
 ## Accounts
 
-Signing in with Google saves a person's holdings and watchlist in a Postgres database, so they appear on any device. Until it's set up, the sign-in button stays hidden and the app works as before.
+Signing in with Google saves a person's holdings and watchlist in a Postgres database, so they appear on any device. Until it's set up, the sign-in page stays hidden and everyone uses the app as a guest.
 
 1. **Database:** create a free project at neon.com and copy its connection string.
 2. **Google:** in the Google Cloud console, open Google Auth Platform, create a client of type "Web application", and add `https://claude-stock.streamlit.app/oauth2callback` as an authorized redirect URI (and `http://localhost:8501/oauth2callback` to use it on your computer).

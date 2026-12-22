@@ -46,9 +46,22 @@ with import_lock():
             sys.modules[n].file_time = t
 
 REFRESH = 900  # seconds
-st.set_page_config("Watchlist", layout="wide")
+st.set_page_config("AnalystIQ", str(Path(__file__).parent / "assets/logo.png"), layout="wide")
 dark = st.context.theme.type == "dark"
 st.html(ui.css(dark))
+TABS = ["Today's 10", "My holdings", "Search", "Ticker detail", "Options", "Track record", "Government contracts"]
+
+
+st.session_state.setdefault("visit", 0)
+
+
+def go_home():
+    st.session_state.tab = TABS[0]
+
+
+bar = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", key="topbar")
+bar.button("Analyst**IQ**", key="home", on_click=go_home)
+right = bar.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center", width="content")
 # On your own computer the settings are saved to a file. On a hosted copy they live in each visitor's own link.
 local = (st.context.headers.get("Host") or "localhost").split(":")[0] in ("localhost", "127.0.0.1")
 saved = rules.load_settings()
@@ -62,6 +75,20 @@ if st.session_state.pop("reload_account", False):
         st.session_state.pop(k, None)
     st.session_state.lots_version = st.session_state.get("lots_version", 0) + 1
 user = accounts.user()
+if accounts.configured() and not user and "guest" not in st.query_params:
+    with st.container(border=True, key="welcome"):
+        st.html(ui.welcome())
+        if st.button("Sign in with Google", icon=":material/login:", type="primary", width="stretch"):
+            st.login()
+        if st.button("Continue as a guest", icon=":material/person:", width="stretch"):
+            st.query_params["guest"] = "1"  # in the link, so a refresh doesn't ask again
+            st.rerun()
+        st.caption("Signing in saves your holdings and watchlist on every device. "
+                   + ("As a guest, they're saved only on this computer." if local else "As a guest you can use everything, but your holdings aren't saved."))
+    st.html(ui.footer(report.NOTE))
+    st.stop()
+if user:
+    st.query_params.pop("guest", None)
 if user and "account" not in st.session_state:
     try:
         with st.spinner("Loading your saved stocks"):
@@ -305,9 +332,9 @@ def delete_account():
 
 
 m = market.load()
-head = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", key="head")
-head.title("Stocks to buy on a limit")
-with head.popover("Menu", icon=":material/menu:"):
+if accounts.configured():
+    right.html(f"<span class='who'>{escape(user['email']) if user else 'Guest'}</span>")
+with right.popover("Menu", icon=":material/menu:"):
     if user:
         st.caption(f"Signed in as {user['email']}")
         if st.button("Sign out", icon=":material/logout:", width="stretch"):
@@ -345,23 +372,23 @@ if m:
     ]))
 st.caption(f"Updated {dt.datetime.now(ZoneInfo(st.context.timezone or 'America/New_York')):%-I:%M %p}, refreshes every 15 minutes. "
            f"Levels use closes through {max(p.index[-1] for p in prices.values()):%B %-d, %Y}.")
-TABS = ["Today's 10", "My holdings", "Search", "Ticker detail", "Options", "Track record", "Government contracts"]
 # Refreshing on the Search tab comes back to Search. Decided once, or the tab would jump while you use the page.
-first = st.session_state.setdefault("first_tab", "Search" if st.query_params.get("tab") == "search" else TABS[0])
+st.session_state.setdefault("tab", "Search" if st.query_params.get("tab") == "search" else TABS[0])
 if updating:
     st.info(f"Showing saved market data from {m['date'] if m else 'earlier'} while new data loads. Prices are current. This page updates itself.",
             icon=":material/sync:")
     show_new_data(data_version)
 elif not market.current():
     st.warning(f"The market data is from {m['date'] if m else 'an unknown date'} and couldn't be updated. The page tries again every hour.")
-today, hold, find, detail, opts, record, gov = st.tabs(TABS, default=first, key="tab", on_change="rerun")
+today, hold, find, detail, opts, record, gov = st.tabs(TABS, key="tab", on_change="rerun")
 if find.open:
     st.query_params["tab"] = "search"
 else:
     st.query_params.pop("tab", None)
-st.caption(report.NOTE)  # below every tab
+st.html(ui.footer(report.NOTE))  # below every tab
 
 with today:
+    st.subheader("Stocks to buy on a limit")
     if m:
         extra = f" The limit is stricter than usual because {len(m['missing'])} of its inputs weren't available." if m["missing"] else ""
         (st.info if m["verdict"] == "new entry allowed" else st.warning)(f"**Market check: {m['verdict']}.** {m['why']}{extra}".replace("$", "\\$"))
@@ -709,7 +736,7 @@ def label(t):
 
 
 def use_pick():
-    st.session_state.search = label(st.session_state.pick)
+    st.session_state[f"search_{st.session_state.visit}"] = label(st.session_state.pick)
 
 
 NAMES = st.cache_data(ttl=86400, show_spinner=False)(symbols.load)()
@@ -760,7 +787,7 @@ def show_history(h):
 def search():
     # The search lives only in this page, so refreshing the browser clears it.
     a, b, c = st.columns([2, 1, 1])
-    typed = a.selectbox("Ticker or company", list(LABELS), index=None, key="search", accept_new_options=True, filter_mode="prefix", placeholder="Start typing, such as AAPL or Apple")
+    typed = a.selectbox("Ticker or company", list(LABELS), index=None, key=f"search_{st.session_state.visit}", accept_new_options=True, filter_mode="prefix", placeholder="Start typing, such as AAPL or Apple")
     t = LABELS.get(typed) or symbols.find(typed or "", NAMES)
     if not t:
         st.write("Pick any US stock to see BUY or WAIT. If you own it, add what you paid to see HOLD, TRIM or SELL.")
@@ -771,8 +798,8 @@ def search():
         st.error("No match. Pick a stock from the list, or type its symbol, such as AAPL.")
         return
 
-    cost = b.number_input("You paid per share ($)", 0.0001, help="Only if you own it.", value=None, format="%.2f", key=f"cost_{t}")
-    shares = c.number_input("Shares you own", 0.0001, help="Optional.", value=None, format="%g", key=f"shares_{t}")
+    cost = b.number_input("You paid per share ($)", 0.0001, help="Only if you own it.", value=None, format="%.2f", key=f"cost_{t}_{st.session_state.visit}")
+    shares = c.number_input("Shares you own", 0.0001, help="Optional.", value=None, format="%g", key=f"shares_{t}_{st.session_state.visit}")
 
     got = fetch([track.FUND] if t in prices else [track.FUND, t])
     df, fund = prices.get(t, got.get(t)), got.get(track.FUND)
@@ -829,7 +856,10 @@ def search():
 
 
 with find:
-    search()
+    if find.open:
+        search()
+    else:  # new boxes on the next visit, so the tab always opens empty
+        st.session_state.visit += 1
 
 with detail:
     if not P:

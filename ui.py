@@ -1,5 +1,7 @@
 """Look and layout: the page's CSS and the small HTML pieces. No trading logic here."""
+import base64
 from html import escape
+from pathlib import Path
 
 LIGHT = dict(surface="#ffffff", line="#cfdedb", ink="#14211f", soft="#50625f", accent="#0b7a6b", on="#ffffff", track="#dbe7e5",
              good="#0b7a6b", mid="#a15c00", bad="#b3352c",
@@ -9,29 +11,69 @@ DARK = dict(surface="#121d28", line="#2a3b49", ink="#e9f1f0", soft="#a3b5b7", ac
             page="linear-gradient(155deg, #0b3a3a 0%, #0d1a27 42%, #14254a 100%)")
 
 
+LOGO = Path(__file__).parent / "assets/logo.svg"
+
+
 def css(dark):
     c = DARK if dark else LIGHT
-    return "<style>:root {" + "".join(f"--w-{k}: {v};" for k, v in c.items()) + "}" + """
+    logo = "data:image/svg+xml;base64," + base64.b64encode(LOGO.read_bytes()).decode()
+    bar = "#0b1a22" if dark else "#ffffff"
+    return "<style>:root {" + "".join(f"--w-{k}: {v};" for k, v in c.items()) + f"--w-bar: {bar}; --w-logo: url({logo});" + "}" + """
 .stApp {background: var(--w-page) fixed}
 .stAppHeader, .stSidebar {background: transparent}
+.stAppHeader, .stAppHeader * {pointer-events: none !important}
+.stAppHeader, .stAppToolbar {height: 3.75rem !important; min-height: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; align-items: center}
+.stAppHeader button, .stAppHeader button * {pointer-events: auto !important}
+[data-testid=stToolbarActions], [data-testid=stAppDeployButton] {display: none}
+.stMainBlockContainer > * {flex: 1 0 auto}
+.stElementContainer:has(> * .footer), .stElementContainer:has(.footer) {margin-top: auto}
 .stSidebar > div:first-child {background: color-mix(in srgb, var(--w-surface) 82%, transparent)}
-.stMainBlockContainer {max-width: 1440px; padding: 3.75rem clamp(1rem, 3vw, 3rem) 3rem}
+.stMainBlockContainer {max-width: 1440px; padding: 0 clamp(1rem, 3vw, 3rem) 0; min-height: 100vh; display: flex; flex-direction: column}
 h1 {font-size: clamp(1.7rem, 1.2rem + 1.8vw, 2.6rem) !important; padding: 0 !important}
 
 /* rounded tabs, in a bar that scrolls sideways on small screens */
 .stTabs [role=tablist] {gap: 4px; padding: 5px; border: 1px solid var(--w-line); border-radius: 999px; background: var(--w-surface);
-  width: fit-content; max-width: 100%; overflow-x: auto; scrollbar-width: none}
-.stTabs [role=tab] {border-radius: 999px; padding: 0 18px; min-height: 42px; height: 42px; white-space: nowrap; flex: none; color: var(--w-soft)}
+  width: 100%; box-sizing: border-box; align-items: center; overflow-x: auto; scrollbar-width: none}
+.stTabs [role=tab] {border-radius: 999px; padding: 0 18px; min-height: 42px; height: 42px; white-space: nowrap; flex: 1 0 auto; margin: 0 !important;
+  display: flex; align-items: center; justify-content: center; color: var(--w-soft)}
 .stTabs [role=tab]:hover {background: var(--w-track); color: var(--w-ink)}
 .stTabs [role=tab][aria-selected=true] {background: var(--w-accent); color: var(--w-on)}
-.stTabs [role=tab] p {font-weight: 600}
+.stTabs [role=tab] p {font-weight: 600; margin: 0; line-height: 1}
 .stTabs .react-aria-SelectionIndicator {display: none}
 .stTabs [role=tablist]::before, .stTabs [role=tablist]::after {display: none !important}
 .stTabs [role=tablist] {box-shadow: none !important}
 .stTabs button[aria-hidden], .stTabs [data-testid*=Scroll] {border-radius: 999px; background: var(--w-surface) !important}
 
 .tag {border-radius: 99px; padding: 2px 10px; font-size: .85rem; font-weight: 650; color: var(--w-surface)}
-.st-key-head {margin-bottom: 6px; flex-wrap: nowrap !important}
+
+/* header bar: stays at the top, and its color runs the full width of the page */
+[data-testid=stLayoutWrapper]:has(> .st-key-topbar), .st-key-topbar {position: sticky; top: 0; z-index: 90}
+.st-key-topbar, .footer {background: var(--w-bar); box-shadow: 0 0 0 100vmax var(--w-bar); clip-path: inset(0 -100vmax)}
+[data-testid=stLayoutWrapper]:has(> .st-key-topbar) {flex: none}
+.st-key-topbar {height: 3.75rem; min-height: 3.75rem; box-sizing: border-box; flex-wrap: nowrap !important; align-items: center !important; padding-right: 2.6rem}
+.st-key-topbar::after, .footer::before {content: ""; position: absolute; left: -100vmax; right: -100vmax; height: 1px; background: var(--w-line)}
+.st-key-topbar::after {bottom: 0}
+.footer::before {top: 0}
+.stApp:has([data-testid=stExpandSidebarButton]) .st-key-topbar {padding-left: 2.4rem}
+.st-key-home, .st-key-home > div {height: 44px !important; display: flex; align-items: center; margin: 0 !important}
+.st-key-home button {border: 0 !important; background: none !important; padding: 0 6px 0 0; min-height: 44px; border-radius: 12px}
+.st-key-home button::before {content: ""; width: 38px; height: 38px; flex: none; margin-right: 10px; background: var(--w-logo) center/contain no-repeat;
+  transition: transform .2s}
+.st-key-home button:hover::before {transform: rotate(-8deg) scale(1.06)}
+.st-key-home button p {font-size: 1.35rem; font-weight: 600; letter-spacing: -.01em; color: var(--w-ink)}
+.st-key-home button strong {font-weight: 800; color: var(--w-accent)}
+.who {font-size: .85rem; color: var(--w-soft); white-space: nowrap}
+.footer {position: relative; margin-top: 28px; padding: 22px 0 26px; display: flex; flex-wrap: wrap; gap: 14px 40px; align-items: center;
+  font-size: .85rem; color: var(--w-soft)}
+.footer .brand {display: flex; align-items: center; gap: 10px; font-size: 1.05rem; font-weight: 600; color: var(--w-ink)}
+.footer .brand i, .welcome i {display: block; width: 28px; height: 28px; background: var(--w-logo) center/contain no-repeat}
+.footer .brand b, .welcome b {color: var(--w-accent)}
+.footer p {margin: 0; flex: 1 1 320px; max-width: 760px; font-size: inherit}
+.st-key-welcome {max-width: 460px; margin: 7vh auto 0; padding: 34px 30px !important; background: var(--w-surface); border-radius: 26px !important}
+.welcome {text-align: center}
+.welcome i {width: 108px; height: 108px; margin: 0 auto 10px}
+.welcome h1 {font-size: 2.2rem !important}
+.welcome p {color: var(--w-soft); margin: 8px 0 4px}
 [data-testid=stMetricValue] {font-size: clamp(1.25rem, 1rem + .9vw, 1.8rem)}
 [data-testid=stMetric] {background: var(--w-surface); border-radius: 14px}
 @media (pointer: coarse) {[data-testid=stButtonGroup] button, .stPills button {min-height: 40px}}
@@ -71,12 +113,13 @@ h1 {font-size: clamp(1.7rem, 1.2rem + 1.8vw, 2.6rem) !important; padding: 0 !imp
   [class*="st-key-narrow_"] {display: block}
   .tiles {gap: 10px}
   h1 {font-size: 1.45rem !important}
+  .who {display: none}
   [class*="st-key-metrics_"] {display: grid !important; grid-template-columns: 1fr 1fr; gap: 10px}
   [class*="st-key-metrics_"] > div, [class*="st-key-metrics_"] [data-testid=stMetric] {width: 100% !important}
   .tile {padding: 12px 14px}
   .tile .v {font-size: 1.2rem}
 }
-@media (prefers-reduced-motion: reduce) {[class*="st-key-card_"] {transition: none} [class*="st-key-card_"]:hover {transform: none}}
+@media (prefers-reduced-motion: reduce) {.st-key-home button::before {transition: none} [class*="st-key-card_"] {transition: none} [class*="st-key-card_"]:hover {transform: none}}
 </style>"""
 
 
@@ -118,3 +161,12 @@ def holding_card(r):
             f"<div class='nums'><div><span>Shares</span>{r['Shares']:g}</div><div><span>Paid</span>${r['Paid']:,.2f}</div>"
             f"<div><span>Now</span>${r['Price now']:,.2f}</div><div><span>Gain or loss</span>{sign}${abs(r['Gain or loss']):,.0f}</div></div>"
             f"<div class='more' style='margin-top:8px'>{escape(r['Why'])}{rebuy}</div>{note}</div>")
+
+
+def footer(note):
+    return (f"<footer class='footer'><div class='brand'><i></i><span>Analyst<b>IQ</b></span></div><p>{escape(note)}</p>"
+            "<p>Data: Yahoo Finance, SEC, Nasdaq, Financial Modeling Prep and usaspending.gov.</p></footer>")
+
+
+def welcome():
+    return "<div class='welcome'><i></i><h1>Analyst<b>IQ</b></h1><p>Buy, hold or sell checks for US stocks, with the reasons behind each one.</p></div>"
