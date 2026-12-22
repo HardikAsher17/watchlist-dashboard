@@ -827,6 +827,15 @@ def show_history(h):
     st.caption(advice.HISTORY_RECORD + " Dividends are left out.")
 
 
+def toggle_watch(t):
+    """Runs before the page is redrawn, so the list is saved and everything that uses it is up to date."""
+    listed = st.session_state.watchlist
+    if t in wl:
+        st.session_state.watchlist = [x for x in listed if rules.ticker(x) != t]
+    else:
+        st.session_state.watchlist = [*listed, t]
+
+
 def search():
     # The search lives only in this page, so refreshing the browser clears it.
     a, b, c = st.columns([2, 1, 1])
@@ -851,7 +860,10 @@ def search():
         return
     live, L, f = df.attrs["live"], report.plan([t], {t: df}, s).get(t), facts(t)
     test, news, past = rules.backtest(df, s), check_news(t, f["name"], dt.date.today()), advice.history(df, fund)
-    st.subheader(f"{f['name'] or t} ({t})")
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", key="searchhead"):
+        st.subheader(f"{f['name'] or t} ({t})", width="content")
+        st.button("Remove from Watchlist" if t in wl else "Add to Watchlist", icon=":material/bookmark_remove:" if t in wl else ":material/bookmark_add:",
+                  key="watch_toggle", on_click=toggle_watch, args=(t,))
     if cost:
         verdict, why, trail = advice.holding(df, live, L, s)
         verdict, why = advice.with_news(verdict, why, news)
