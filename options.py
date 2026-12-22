@@ -9,6 +9,7 @@ import math
 
 import yfinance as yf
 
+import info
 from rules import SKILLS, _load
 
 BS = _load("black_scholes", SKILLS / "options-strategy-advisor/scripts/black_scholes.py").OptionPricer
@@ -69,8 +70,10 @@ def ideas(t, L, s, r):
     k = yf.Ticker(t)
     try:
         dates = k.options
+        info.mark("Yahoo option prices", True)
     except Exception:
-        dates = ()
+        info.mark("Yahoo option prices", False)
+        return {"why": "Yahoo didn't return option prices"}
     if not dates:
         return {"why": "no listed options"}
     exp = expiry(dates, L.get("results"))

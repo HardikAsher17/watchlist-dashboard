@@ -2,6 +2,7 @@
 import datetime as dt
 import re
 import sys
+import threading
 import time
 from html import escape
 from pathlib import Path
@@ -12,25 +13,33 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
+
+@st.cache_resource(show_spinner=False)
+def import_lock():
+    return threading.RLock()
+
+
 # After a push, Streamlit Cloud can run the new app.py with old copies of these files still in memory. Drop them if they changed.
-OWN = {f.stem: f.stat().st_mtime for f in Path(__file__).parent.glob("*.py") if f.stem != "app"}
-if any(getattr(sys.modules[n], "file_time", None) != t for n, t in OWN.items() if n in sys.modules):
-    for n in OWN:
-        sys.modules.pop(n, None)
-
-import advice
-import background
-import contracts
-import info
-import market
-import options
-import report
-import rules
-import ui
-
-for n, t in OWN.items():
-    if n in sys.modules:
-        sys.modules[n].file_time = t
+# One visitor at a time, or two pages opening together could drop each other's files halfway through loading.
+with import_lock():
+    OWN = {f.stem: f.stat().st_mtime for f in Path(__file__).parent.glob("*.py") if f.stem != "app"}
+    if any(getattr(sys.modules[n], "file_time", None) != t for n, t in OWN.items() if n in sys.modules):
+        for n in OWN:
+            sys.modules.pop(n, None)
+    import advice
+    import background
+    import contracts
+    import holdings
+    import info
+    import market
+    import options
+    import report
+    import rules
+    import track
+    import ui
+    for n, t in OWN.items():
+        if n in sys.modules:
+            sys.modules[n].file_time = t
 
 REFRESH = 900  # seconds
 st.set_page_config("Watchlist", layout="wide")
@@ -51,6 +60,7 @@ with st.sidebar:
         "min_target_pct": st.number_input("Smallest target gain (%)", 0.0, 100.0, saved["min_target_pct"], 1.0),
         "max_position_pct": st.number_input("Max position (% of account)", 1.0, 100.0, saved["max_position_pct"], 5.0),
         "cash_buffer_pct": st.number_input("Cash buffer (% of account)", 0.0, 90.0, saved["cash_buffer_pct"], 5.0),
+        "max_sector": st.number_input("Most stocks from one sector", 1, report.MAX_PICKS, int(saved["max_sector"])),
     }
     if s != saved:
         if local:
@@ -58,7 +68,22 @@ with st.sidebar:
         else:
             keep = {k: v for k, v in st.query_params.items() if k not in rules.DEFAULTS}  # the Search tab's entries
             st.query_params.from_dict(keep | {k: v for k, v in s.items() if v != rules.DEFAULTS[k]})
-    st.caption("Edit watchlist.csv to change tickers." + ("" if local else " Bookmark this page to keep your settings."))
+    st.header("Your watchlist")
+    if "watchlist" not in st.session_state:
+        st.session_state.watchlist = rules.load_watchlist() if local or "w" not in st.query_params else [
+            t for t in map(rules.ticker, st.query_params["w"].split(",")) if t]
+    typed = st.multiselect("Tickers", st.session_state.watchlist, key="watchlist", accept_new_options=True, label_visibility="collapsed",
+                           placeholder="Type a ticker, then Enter")
+    wl = list(dict.fromkeys(filter(None, map(rules.ticker, typed))))
+    if len(typed) != len(wl):
+        st.caption("Skipped repeats and anything that isn't a US ticker.")
+    # Save only what was changed here, so an older browser tab can't overwrite newer changes.
+    if local and wl != st.session_state.setdefault("watchlist_saved", wl):
+        rules.save_data("watchlist.json", wl)
+        st.session_state.watchlist_saved = wl
+    elif not local and wl != (st.query_params["w"].split(",") if "w" in st.query_params else rules.load_watchlist()):
+        st.query_params["w"] = ",".join(wl)
+    st.caption("These are checked first for Today's 10." + ("" if local else " Bookmark this page to keep your settings and watchlist."))
 
 
 background.start_if_old()
@@ -87,11 +112,20 @@ def show_new_data(version):
 
 auto_refresh()
 updating, data_version = background.running(), background.version()
-wl = rules.load_watchlist()
+# On your own computer holdings are saved to a file git ignores. On a hosted copy they stay in this browser session only.
+if "own" not in st.session_state:
+    st.session_state.own = holdings.load() if local else {"lots": [], "gains": 0.0, "rate": 22}
+own = st.session_state.own
+if local and holdings.load()["lots"] != own["lots"]:  # changed in another browser tab
+    own.update(holdings.load())
+    st.session_state.lots_start = holdings.frame(own["lots"])
+    st.session_state.lots_version = st.session_state.get("lots_version", 0) + 1
+mine = list(dict.fromkeys(x["Ticker"] for x in own["lots"]))
 con, as_of = report.load_contracts()
 cands = contracts.candidates(con).ticker.tolist() if con is not None else []
 scr = report.load_screen()
-prices = fetch(list(dict.fromkeys(wl + cands + scr["tickers"])))
+prices = fetch(list(dict.fromkeys(wl + cands + scr["tickers"] + mine)))
+info.mark("Yahoo prices", bool(prices))
 if not prices:
     st.error("No price data came back. Check your connection.")
     st.stop()
@@ -99,6 +133,11 @@ missing = [t for t in wl if t not in prices]
 if missing:
     st.warning("No price data, or under 200 days of it: " + ", ".join(missing))
 P, skipped = report.choose(wl, con, scr["tickers"], prices, s, facts_for)
+if mine:
+    held = facts_for(tuple(mine))
+    for t, L in P.items():
+        same = [x for x in mine if x != t and L["sector"] and held[x]["sector"] == L["sector"]]
+        L["owned"] = "You already own this" if t in mine else f"You own {', '.join(same)} in {L['sector']} too" if same else ""
 
 MONEY = {c: st.column_config.NumberColumn(format="$%.2f") for c in ("Price now", "Buy limit", "Stop", "Sell limit")}
 PCT = {c: st.column_config.NumberColumn(format="%.1f%%") for c in
@@ -212,7 +251,13 @@ with head.popover("Menu", icon=":material/menu:"):
     if P:
         st.download_button("Download today's list", report.table(P).to_csv(index=False), f"watchlist-{dt.date.today()}.csv", "text/csv",
                            icon=":material/download:", width="stretch")
-    st.caption("Risk settings are in the sidebar. Open it with the arrow at the top left.")
+    st.caption("Risk settings and your watchlist are in the sidebar. Open it with the arrow at the top left.")
+    st.markdown("**Data sources**")
+    for name, (ok, when) in sorted(info.status.items()):
+        st.caption(f"{':material/check_circle:' if ok else ':material/error:'} {name}: {'working' if ok else 'not answering'}, "
+                   f"{when.astimezone(ZoneInfo(st.context.timezone or 'America/New_York')):%-I:%M %p}")
+    if not all(ok for ok, _ in info.status.values()):
+        st.caption("Results dates and company details use backups or the last saved copy when a source fails. Headlines and option prices have no backup.")
 if m:
     st.html(ui.tiles([
         ("Market check", m["verdict"].capitalize(), f"{m['confidence']} confidence, {m['date']}"),
@@ -222,7 +267,7 @@ if m:
     ]))
 st.caption(f"Updated {dt.datetime.now(ZoneInfo(st.context.timezone or 'America/New_York')):%-I:%M %p}, refreshes every 15 minutes. "
            f"Levels use closes through {max(p.index[-1] for p in prices.values()):%B %-d, %Y}.")
-TABS = ["Today's 10", "Search", "Ticker detail", "Options", "Government contracts"]
+TABS = ["Today's 10", "My holdings", "Search", "Ticker detail", "Options", "Track record", "Government contracts"]
 # A saved link with a ticker opens on Search. Decided once, or the tab would jump while you use the page.
 first = st.session_state.setdefault("first_tab", "Search" if "t" in st.query_params else TABS[0])
 if updating:
@@ -231,7 +276,7 @@ if updating:
     show_new_data(data_version)
 elif not market.current():
     st.warning(f"The market data is from {m['date'] if m else 'an unknown date'} and couldn't be updated. The page tries again every hour.")
-today, find, detail, opts, gov = st.tabs(TABS, default=first, key="tab", on_change="rerun")
+today, hold, find, detail, opts, record, gov = st.tabs(TABS, default=first, key="tab", on_change="rerun")
 st.caption(report.NOTE)  # below every tab
 
 with today:
@@ -261,8 +306,13 @@ with today:
                    f"in the backtest and has no results due within {report.RESULTS_DAYS} days.")
     else:
         st.write("Nothing qualifies right now.")
+    reasons = {}
     for t, why in skipped.items():
-        st.caption(f"Left out {t}: {why}.")
+        reasons.setdefault(why, []).append(t)
+    if reasons:
+        with st.expander(f"{len(skipped)} left out"):
+            for why, ts in reasons.items():
+                st.caption(f"{', '.join(ts)}: {why}.")
     st.caption(report.ODDS)
     news = headlines_for(tuple((t, L.get("name")) for t, L in P.items()))
     st.subheader("Latest headlines")
@@ -332,6 +382,144 @@ with opts:
                "trade, which may be out of date: check the live bid before selling. Your broker must approve you for options.")
     with st.expander("How each number is worked out"):
         st.dataframe(pd.DataFrame(options.FORMULAS, columns=["Number", "Formula", "Note"]), hide_index=True, width="stretch")
+
+def set_lots(lots, reset=False):
+    if local:
+        own.update(holdings.load())
+    own["lots"] = lots
+    if reset:  # start the table again from these rows
+        st.session_state.lots_start = holdings.frame(lots)
+        st.session_state.lots_version = st.session_state.get("lots_version", 0) + 1
+    if local:
+        holdings.save(own)
+
+
+def my_holdings():
+    if "lots_start" not in st.session_state:
+        st.session_state.lots_start = holdings.frame(own["lots"])
+    lots = own["lots"]
+    if lots:
+        R = holdings.review(lots, prices, s)
+        gone = [t for t in mine if t not in prices]
+        if gone:
+            st.warning(f"No prices, or under 200 days of them, for {', '.join(gone)}. The totals leave them out.")
+        if len(R):
+            worth, gain = R.Value.sum(), R["Gain or loss"].sum()
+            taxable = R[R.Taxable & (R["Gain or loss"] < 0)]
+            loss, selling = -taxable["Gain or loss"].sum(), -taxable[taxable.Verdict == "SELL"]["Gain or loss"].sum()
+            money = lambda v: f"{'-' if v < 0 else ''}${abs(v):,.0f}"
+            st.html(ui.tiles([("Worth now", money(worth), f"{len(R)} purchases, {R.Ticker.nunique()} stocks"),
+                              ("Total gain or loss", money(gain), f"{gain / (worth - gain) * 100:+.1f}% on what you paid"),
+                              ("Tax losses you could take", money(loss), f"{money(selling)} of it is in stocks marked SELL"),
+                              ("Marked SELL", str(R[R.Verdict == "SELL"].Ticker.nunique()), "stocks below their 200-day average")]))
+            R = R.sort_values("Gain or loss")
+            with st.container(key="wide_hold"):
+                st.dataframe(R.drop(columns="Taxable"), hide_index=True, width="stretch", column_config={
+                    **{c: st.column_config.NumberColumn(format="$%.2f") for c in ("Paid", "Price now")},
+                    **{c: st.column_config.NumberColumn(format="$%,.0f") for c in ("Value", "Gain or loss")},
+                    "Gain %": st.column_config.NumberColumn(format="%.1f%%"), "Why": st.column_config.TextColumn(width="medium")})
+            with st.container(key="narrow_hold"):
+                st.html("".join(ui.holding_card(r) for r in R.to_dict("records")))
+            for note in R.Note[R.Note != ""].index:
+                st.container(key=f"wide_note_{note}").warning(f"**{R.Ticker[note]}:** {R.Note[note]}".replace("$", "\\$"))
+            st.caption(advice.RECORD)
+            if loss > 0:
+                st.subheader("If you sold every losing stock in taxable accounts")
+                a, b = st.columns(2)
+                before = own["gains"], own["rate"]
+                own["gains"] = a.number_input("Gains you've already taken this year ($, negative for a loss)", value=float(own["gains"]), step=100.0, key="gains")
+                rates = [10, 12, 22, 24, 32, 35, 37]
+                own["rate"] = b.selectbox("Your federal tax bracket (%)", rates, index=rates.index(own["rate"]), key="rate")
+                if local and (own["gains"], own["rate"]) != before:
+                    holdings.save({**holdings.load(), "gains": own["gains"], "rate": own["rate"]})
+                u, year = holdings.tax_use(loss, own["gains"], own["rate"]), dt.date.today().year
+                st.html(ui.tiles([("Cancels out gains", money(u["offset"]), "you'd owe no tax on these gains"),
+                                  ("Comes off other income", money(u["other"]), f"at most ${advice.LOSS_LIMIT:,} a year"),
+                                  ("Tax saved on that income", f"about {money(u['saves'])}", f"at {own['rate']}%, federal only"),
+                                  ("Carries to next year", money(u["carry"]), "no limit on how long")]))
+                st.caption(f"Sell by December 31 for a loss to count in {year}. To keep it, don't buy the same stock in any account, IRAs and your "
+                           "spouse's included, for 30 days before or after. \"Rebuy from\" is the first safe day if you sell today. This is an "
+                           "estimate, not tax advice.")
+    else:
+        st.write("Add the stocks you own to see HOLD, TRIM or SELL for each, and the tax losses you could take.")
+    with st.popover("Add a stock", icon=":material/add:"):
+        with st.form("add", clear_on_submit=True, border=False):
+            t = st.text_input("Ticker")
+            n = st.number_input("Shares", 0.0, value=None, format="%g")
+            paid = st.number_input("Paid per share ($)", 0.0, value=None, format="%.2f")
+            when = st.date_input("Date you bought it (optional)", None, min_value=dt.date(1980, 1, 1), max_value=dt.date.today())
+            tax = st.checkbox("In a regular taxable account", True, help="Untick for an IRA, 401(k) or similar. Losses there don't count for tax.")
+            if st.form_submit_button("Add", type="primary"):
+                got, bad = holdings.clean(holdings.frame([[t, n, paid, when, tax]]))
+                if got:
+                    set_lots(lots + got, reset=True)
+                    st.rerun()
+                st.error("Enter a US ticker, the number of shares and what you paid per share.")
+    with st.expander("Edit or remove stocks", expanded=False):
+        df = st.data_editor(st.session_state.lots_start, num_rows="dynamic", hide_index=True, width="stretch",
+                            key=f"lots_{st.session_state.get('lots_version', 0)}", column_config={
+                                "Shares": st.column_config.NumberColumn(min_value=0.0, format="%g"),
+                                "Paid per share": st.column_config.NumberColumn(min_value=0.0, format="$%.2f"),
+                                "Bought": st.column_config.DateColumn(format="MMM D, YYYY"),
+                                "Taxable": st.column_config.CheckboxColumn("Taxable account", default=True)})
+        new, bad = holdings.clean(df)
+        if bad:
+            st.caption(f"{bad} unfinished row{'s' if bad > 1 else ''} not counted: each needs a ticker, shares and price.")
+        if new != lots:
+            set_lots(new)
+            st.rerun()
+        st.caption("Add one row per purchase. To remove one, tick its row and use the bin icon.")
+        st.download_button("Download as a file", holdings.frame(lots).to_csv(index=False), "holdings.csv", "text/csv", icon=":material/download:")
+        up = st.file_uploader("Load from a file", "csv", key=f"upload_{st.session_state.get('lots_version', 0)}")
+        if up:
+            try:
+                got, bad = holdings.clean(holdings.frame(pd.read_csv(up)[holdings.COLUMNS]))
+            except Exception:
+                got = None
+            if got:
+                set_lots(got, reset=True)
+                st.rerun()
+            st.error(f"That file needs these columns: {', '.join(holdings.COLUMNS)}.")
+    st.caption("Saved only on this computer, in a file that is never sent to GitHub." if local else
+               "Not saved: your holdings disappear when you close this page. Download the file to load it again next time.")
+
+
+with hold:
+    my_holdings()
+
+
+def track_record():
+    hist = rules.load_data("history.json") or {}
+    names = tuple(dict.fromkeys([track.FUND] + [t for _, t in track.picks(hist)]))
+    got = fetch(list(names))
+    R = track.record(hist, got, s) if track.FUND in got else pd.DataFrame()
+    if R.empty:
+        st.write("Nothing to show yet. Each day's list is saved, and results appear from the next day.")
+        return
+    x = track.summary(R)
+    st.html(ui.tiles([("Stocks listed so far", str(x["n"]), f"since {R.Listed.min():%B %-d, %Y}"),
+                      ("Average stock", f"{x['stock']:+.1f}%", "since the day it was first listed"),
+                      ("S&P 500 fund", f"{x['fund']:+.1f}%", "over the same days"),
+                      ("Beat the fund", f"{x['beat']:.0f}%", "of the stocks", x["beat"])]))
+    if x["old"] < track.ENOUGH:
+        st.info(f"Too early to judge. Only {x['old']} of these picks are at least three months old, and you'd want {track.ENOUGH} or more. "
+                "Until then, these numbers are mostly luck.")
+    st.write(f"**If you had placed every order:** {x['filled']} of {x['n']} filled. {x['targets']} hit the sell limit and {x['stops']} hit the stop"
+             + (f", averaging {x['closed']:+.1f}% on those closed trades." if x["closed"] is not None else "."))
+    st.dataframe(R.sort_values(["Listed", "Ticker"], ascending=[False, True]), hide_index=True, width="stretch", column_config={
+        **{c: st.column_config.NumberColumn(format="$%.2f") for c in ("Price then", "Price now")},
+        **{c: st.column_config.NumberColumn(format="%.1f%%") for c in ("Stock %", "S&P 500 fund %", "Difference", "Order result %")}})
+    st.caption(f"Each stock counts once, from the close on the day it first appeared, or again after more than {track.GAP} days off the list. "
+               f"The fund is {track.FUND}. Orders use that day's levels with your current settings, stay open {track.ORDER_DAYS} trading days and "
+               "follow the same fill rules as the backtest. Dividends are left out of both.")
+    if not local:
+        st.caption(f"The hosted app only has the lists saved up to {max(hist)}. Your own computer keeps the full record.")
+
+
+with record:
+    if record.open:
+        track_record()
+
 
 with gov:
     if con is not None:

@@ -109,3 +109,87 @@ def test_old_market_check_is_not_used(monkeypatch):
     for age, usable in ((0, True), (4, True), (5, False)):
         monkeypatch.setattr(market, "load", lambda: {"date": str(d.date.today() - d.timedelta(days=age))})
         assert bool(market.current()) == usable
+
+
+def frame_with_live(seed=1, live=None):
+    df = rules.indicators(prices(seed=seed))
+    df.attrs["live"] = live or float(df.Close.iloc[-1])
+    return df
+
+
+def test_holdings_review_and_cleaning():
+    import datetime as d
+    import holdings as h
+    df = frame_with_live()
+    live, day = df.attrs["live"], d.date(2026, 12, 22)
+    raw = [["abc", 10, live + 5, "2025-01-02", True], ["ABC", 1, live - 5, "2026-12-10", True], ["ABC", 2, live + 5, None, False],
+           ["ABC", 1, df.High.max() * 10, None, True], ["bad ticker!", 1, 1, None, True], ["ABC", None, 3, None, True], [None, None, None, None, None]]
+    lots, bad = h.clean(h.frame(raw))
+    assert len(lots) == 4 and bad == 2 and lots[0]["Ticker"] == "ABC"
+    R = h.review(lots, {"ABC": df}, S, day)
+    assert abs(R["Gain or loss"][0] + 50) < 1e-6 and R["Rebuy from"][0] == d.date(2027, 1, 22) and R.Held[0] == "over a year"
+    assert "last 30 days" in R.Note[0] and R.Held[1] == "a year or less"
+    assert R["Rebuy from"][1] is None and R["Rebuy from"][2] is None  # a gain, and a loss in an IRA
+    assert "total you paid" in R.Note[3]
+
+
+def test_tax_use():
+    import holdings as h
+    assert h.tax_use(5000, 1000, 22) == {"offset": 1000, "other": 3000, "saves": 660, "carry": 1000}
+    assert h.tax_use(500, 0, 22) == {"offset": 0, "other": 500, "saves": 110, "carry": 0}
+    assert h.tax_use(500, -3000, 22) == {"offset": 0, "other": 0, "saves": 0, "carry": 500}
+
+
+def test_track_record():
+    import datetime as d
+    import track
+    hist = {"2026-06-01": ["A"], "2026-06-02": ["A", "B"], "2026-09-01": ["A"]}
+    assert track.picks(hist) == [(d.date(2026, 6, 1), "A"), (d.date(2026, 6, 2), "B"), (d.date(2026, 9, 1), "A")]
+    a, b, f = frame_with_live(1), frame_with_live(2), frame_with_live(3)
+    R = track.record(hist, {"A": a, "B": b, "SPY": f}, S, d.date(2026, 12, 3))
+    x = R.iloc[0]
+    assert len(R) == 3 and abs(x["Stock %"] - (a.attrs["live"] / a.Close["2026-06-01"] - 1) * 100) < 1e-9
+    assert abs(x["S&P 500 fund %"] - (f.attrs["live"] / f.Close["2026-06-01"] - 1) * 100) < 1e-9
+    i = a.index.get_loc("2026-06-01")
+    L, later = rules.levels(a.iloc[i], S), a.iloc[i + 1:]
+    drop, jump = later.copy(), later.copy()
+    drop.iloc[0, :4] = L["stop"] * 0.9
+    assert track.trade(pd.concat([a.iloc[:i + 1], drop]), i, S)[0] == "Stopped out"
+    jump.iloc[:, :4] = L["sell"] * 2
+    assert track.trade(pd.concat([a.iloc[:i + 1], jump]), i, S) == ("Never filled", None)
+    jump.iloc[0, :4] = L["buy"] * 0.999
+    assert track.trade(pd.concat([a.iloc[:i + 1], jump]), i, S)[0] == "Hit target"
+
+
+def test_sector_limit():
+    import report
+    P = {}
+    for seed in range(1, 100):
+        x = frame_with_live(seed)
+        L = report.plan(["X"], {"X": x}, S).get("X")
+        if not L or rules.problem(L, S):
+            continue
+        rules.risk_check({"X": L}, S)
+        if L["status"] == "BUY LIMIT" and rules.backtest(x, S)["return"] > 0 and x.attrs["live"] > L["stop"]:
+            P["T" + chr(65 + len(P))] = x
+    assert len(P) >= 3
+    facts = lambda ts: {t: {"results": None, "sector": "Energy", "name": t} for t in ts}
+    picks, skipped = report.choose([], None, list(P), P, {**S, "max_sector": 2}, facts)
+    assert len(picks) == 2 and all("already has 2 from Energy" in w for w in skipped.values())
+    unknown = lambda ts: {t: {"results": None, "sector": None, "name": t} for t in ts}
+    assert len(report.choose([], None, list(P), P, {**S, "max_sector": 2}, unknown)[0]) == min(10, len(P))
+
+
+def test_backup_facts_when_yahoo_refuses(monkeypatch):
+    import datetime as d
+    import info
+    class No:
+        def __init__(self, t): pass
+        def __getattr__(self, n): raise RuntimeError("401")
+    monkeypatch.setattr(info.yf, "Ticker", No)
+    monkeypatch.setattr(info, "nasdaq_calendar", lambda *a: {})
+    monkeypatch.setattr(info, "fmp_key", lambda: None)
+    soon, past = str(d.date.today() + d.timedelta(days=5)), str(d.date.today() - d.timedelta(days=5))
+    assert str(info.facts("X", {"results": soon, "sector": "Energy", "name": "X Co"})["results"]) == soon
+    f = info.facts("X", {"results": past, "sector": "Energy", "name": "X Co"})
+    assert f == {"results": None, "sector": "Energy", "name": "X Co"} and info.status["Yahoo company details"][0] is False

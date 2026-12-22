@@ -5,6 +5,7 @@ import json
 import math
 import threading
 import os
+import re
 import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -37,6 +38,7 @@ DEFAULTS = {
     "min_target_pct": 10.0,    # smallest gain from buy limit to sell limit worth listing
     "max_position_pct": 25.0,  # trader-risk default
     "cash_buffer_pct": 10.0,   # trader-risk default
+    "max_sector": 3,           # most stocks from one sector in the daily list
 }
 DOWNLOAD = threading.Lock()  # yfinance mixes up results when two downloads overlap
 SLIPPAGE = 0.001   # 0.10% worse than the quoted price on every backtest fill
@@ -68,9 +70,17 @@ def save_settings(s):
     (HERE / "settings.json").write_text(json.dumps(s, indent=2))
 
 
+def ticker(text):
+    """A US ticker as Yahoo writes it, or None."""
+    t = str(text).strip().upper().replace(".", "-")
+    return t if re.fullmatch(r"[A-Z][A-Z0-9-]{0,9}", t) else None
+
+
 def load_watchlist():
-    t = pd.read_csv(HERE / "watchlist.csv")["ticker"].dropna().astype(str).str.strip().str.upper()
-    return list(dict.fromkeys(x.replace(".", "-") for x in t if x))
+    """The list you edited in the app, otherwise the starter list in watchlist.csv."""
+    mine = load_data("watchlist.json")
+    raw = mine if mine is not None else pd.read_csv(HERE / "watchlist.csv")["ticker"].dropna()
+    return list(dict.fromkeys(filter(None, map(ticker, raw))))
 
 
 def fetch(tickers):

@@ -9,10 +9,13 @@ from pathlib import Path
 import requests
 import yfinance as yf
 
-from rules import SKILLS, _load
+from rules import SKILLS, _load, load_data, save_data
 
 KEYWORDS = _load("trader_news", SKILLS / "trader-news/news.py").KEYWORDS
 GENERIC = {"national", "general", "american", "united", "first", "the", "international", "global", "advanced"}
+
+
+status = {}  # source: (answered, when)
 
 
 def fmp_key():
@@ -25,8 +28,11 @@ def nasdaq_day(d):
     try:
         r = requests.get("https://api.nasdaq.com/api/calendar/earnings", params={"date": d.isoformat()},
                          headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"}, timeout=6)
-        return [row["symbol"] for row in (r.json().get("data") or {}).get("rows") or []]
+        out = [row["symbol"] for row in (r.json().get("data") or {}).get("rows") or []]
+        mark("Nasdaq results calendar", True)
+        return out
     except Exception:
+        mark("Nasdaq results calendar", False)
         return []
 
 
@@ -57,20 +63,45 @@ def profile(t):
         return {}
 
 
-def facts(t):
-    """Next quarterly results date (Yahoo's, often an estimate, else Nasdaq's within 14 days), sector and company name."""
-    k, out = yf.Ticker(t), {"results": None, "sector": None, "name": None}
+def mark(source, ok):
+    """Remember whether a source answered, for the list in the app's menu."""
+    status[source] = (ok, dt.datetime.now(dt.timezone.utc))
+
+
+@functools.lru_cache(maxsize=2)
+def fmp_calendar(start, hour=0):
+    """{ticker: next results date} from FMP's free calendar. It covers only some companies."""
     try:
-        out["results"] = min((d for d in k.calendar.get("Earnings Date") or [] if d >= dt.date.today()), default=None)
+        r = requests.get("https://financialmodelingprep.com/stable/earnings-calendar", timeout=10,
+                         params={"from": start.isoformat(), "to": (start + dt.timedelta(days=100)).isoformat(), "apikey": fmp_key()})
+        r.raise_for_status()
+        out = {}
+        for x in sorted(r.json(), key=lambda x: x["date"]):
+            out.setdefault(x["symbol"], dt.date.fromisoformat(x["date"]))
+        mark("FMP results calendar", True)
+        return out
     except Exception:
-        pass
+        mark("FMP results calendar", False)
+        return {}
+
+
+def facts(t, saved=None):
+    """Next quarterly results date (often an estimate), sector and company name. Yahoo first, then the backups."""
+    k, out, saved = yf.Ticker(t), {"results": None, "sector": None, "name": None}, saved or {}
+    today, hour = dt.date.today(), dt.datetime.now().hour
     try:
+        out["results"] = min((d for d in k.calendar.get("Earnings Date") or [] if d >= today), default=None)
         i = k.info
         out["sector"], out["name"] = i.get("sector") or None, i.get("shortName")
+        mark("Yahoo company details", True)
     except Exception:
-        pass
+        mark("Yahoo company details", False)
     if out["results"] is None:
-        out["results"] = nasdaq_calendar(dt.date.today(), dt.datetime.now().hour).get(t)
+        old = saved.get("results")
+        out["results"] = (nasdaq_calendar(today, hour).get(t) or (fmp_calendar(today, hour).get(t) if fmp_key() else None)
+                          or (dt.date.fromisoformat(old) if old and old >= str(today) else None))
+    for x in ("sector", "name"):
+        out[x] = out[x] or saved.get(x)
     if not out["sector"] or not out["name"]:
         p = profile(t)
         out["sector"], out["name"] = out["sector"] or p.get("sector"), out["name"] or p.get("companyName")
@@ -84,7 +115,9 @@ def headlines(t, name=None, days=7, n=4):
     try:
         words = re.findall(r"[A-Za-z0-9&'-]+", name or t)
         stories = yf.Ticker(t).news
+        mark("Yahoo headlines", True)
     except Exception:
+        mark("Yahoo headlines", False)
         return []
     name = " ".join(words[:2]) if words[0].lower() in GENERIC else words[0].split(".")[0]
     match = re.compile(rf"\b{re.escape(name)}\b|\({re.escape(t)}\)|\b{re.escape(t)} stock\b", re.I)
@@ -101,9 +134,14 @@ def headlines(t, name=None, days=7, n=4):
 
 
 def facts_for(tickers):
-    """{ticker: facts}, fetched together."""
+    """{ticker: facts}, fetched together. Answers are saved for the next time Yahoo refuses."""
+    saved = load_data("facts.json") or {}
     with ThreadPoolExecutor(8) as pool:
-        return dict(zip(tickers, pool.map(facts, tickers)))
+        out = dict(zip(tickers, pool.map(lambda t: facts(t, saved.get(t)), tickers)))
+    new = {t: {**f, "results": f["results"] and str(f["results"])} for t, f in out.items() if any(f.values())}
+    if any(saved.get(t) != f for t, f in new.items()):
+        save_data("facts.json", {**saved, **new})
+    return out
 
 
 def headlines_for(names):

@@ -30,6 +30,7 @@ h1 {font-size: clamp(1.7rem, 1.2rem + 1.8vw, 2.6rem) !important; padding: 0 !imp
 .stTabs [role=tablist] {box-shadow: none !important}
 .stTabs button[aria-hidden], .stTabs [data-testid*=Scroll] {border-radius: 999px; background: var(--w-surface) !important}
 
+.tag {border-radius: 99px; padding: 2px 10px; font-size: .85rem; font-weight: 650; color: var(--w-surface)}
 .st-key-head {margin-bottom: 6px; flex-wrap: nowrap !important}
 [data-testid=stMetricValue] {font-size: clamp(1.25rem, 1rem + .9vw, 1.8rem)}
 [data-testid=stMetric] {background: var(--w-surface); border-radius: 14px}
@@ -64,10 +65,10 @@ h1 {font-size: clamp(1.7rem, 1.2rem + 1.8vw, 2.6rem) !important; padding: 0 !imp
 .range i {position: absolute; top: -4px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: var(--w-accent);
   border: 3px solid var(--w-surface); box-sizing: border-box}
 
-.st-key-narrow_news, .st-key-narrow_opt {display: none}
+[class*="st-key-narrow_"] {display: none}
 @media (max-width: 768px) {
-  .st-key-wide_news, .st-key-wide_opt {display: none}
-  .st-key-narrow_news, .st-key-narrow_opt {display: block}
+  [class*="st-key-wide_"] {display: none}
+  [class*="st-key-narrow_"] {display: block}
   .tiles {gap: 10px}
   h1 {font-size: 1.45rem !important}
   [class*="st-key-metrics_"] {display: grid !important; grid-template-columns: 1fr 1fr; gap: 10px}
@@ -104,4 +105,16 @@ def stock_card(t, L, target):
             f"<b style='left:{at(L['buy']):.1f}%'></b><i style='left:{at(L['live']):.1f}%'></i></div>"
             f"<div class='nums'>{nums}</div>"
             f"<div class='more' style='margin-top:10px'>Target +{target:.0f}% · Results {when} · Backtest {L['backtest']['return']:+.1f}%, "
-            f"{L['backtest']['win_rate']:.0f}% wins</div>")
+            f"{L['backtest']['win_rate']:.0f}% wins</div>"
+            + (f"<div class='more' style='margin-top:6px'><b>{escape(L['owned'])}</b></div>" if L.get("owned") else ""))
+
+
+def holding_card(r):
+    color = {"SELL": "bad", "TRIM": "mid"}.get(r["Verdict"], "good")
+    sign = "-" if r["Gain or loss"] < 0 else "+"
+    note = f"<div class='more' style='margin-top:6px'><b>{escape(r['Note'])}</b></div>" if r["Note"] else ""
+    rebuy = f" · If you sell today, rebuy from {r['Rebuy from']:%b %-d, %Y}" if r["Rebuy from"] else ""
+    return (f"<div class='card'><div class='top'><div>{escape(r['Ticker'])}</div><span class='tag' style='background:var(--w-{color})'>{r['Verdict']}</span></div>"
+            f"<div class='nums'><div><span>Shares</span>{r['Shares']:g}</div><div><span>Paid</span>${r['Paid']:,.2f}</div>"
+            f"<div><span>Now</span>${r['Price now']:,.2f}</div><div><span>Gain or loss</span>{sign}${abs(r['Gain or loss']):,.0f}</div></div>"
+            f"<div class='more' style='margin-top:8px'>{escape(r['Why'])}{rebuy}</div>{note}</div>")
