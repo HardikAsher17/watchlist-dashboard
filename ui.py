@@ -62,6 +62,13 @@ h1 {font-size: clamp(1.7rem, 1.2rem + 1.8vw, 2.6rem) !important; padding: 0 !imp
 .st-key-home button:hover::before {transform: rotate(-8deg) scale(1.06)}
 .st-key-home button p {font-size: 1.35rem; font-weight: 600; letter-spacing: -.01em; color: var(--w-ink)}
 .st-key-home button strong {font-weight: 800; color: var(--w-accent)}
+.st-key-menu button[data-testid=stPopoverButton] {width: 44px; height: 44px; min-width: 0; padding: 0; justify-content: center;
+  border: 0 !important; background: none !important; box-shadow: none !important}
+.st-key-menu button[data-testid=stPopoverButton]:hover {color: var(--w-accent)}
+.st-key-menu button[data-testid=stPopoverButton]:focus-visible {outline: 2px solid var(--w-accent) !important; border-radius: 10px}
+.st-key-menu button[data-testid=stPopoverButton] [data-testid=stIconMaterial] {font-size: 1.6rem}
+.st-key-menu button[data-testid=stPopoverButton] p {position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0}
+.st-key-menu button[data-testid=stPopoverButton] > div > :last-child:not(:first-child), .st-key-menu button[data-testid=stPopoverButton] > :last-child:not(:first-child) {display: none}
 .who {font-size: .85rem; color: var(--w-soft); white-space: nowrap}
 .footer {position: relative; margin-top: 28px; padding: 22px 0 26px; display: flex; flex-wrap: wrap; gap: 14px 40px; align-items: center;
   font-size: .85rem; color: var(--w-soft)}

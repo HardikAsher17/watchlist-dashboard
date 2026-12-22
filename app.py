@@ -116,8 +116,12 @@ def save_account(**parts):
     return True
 
 
-with st.sidebar:
-    st.header("Your risk settings")
+if accounts.configured():
+    right.html(f"<span class='who'>{escape(user['email']) if user else 'Guest'}</span>")
+# The word is hidden on screen but still read out by screen readers. The rest of the menu is filled in once the stocks are loaded.
+menu = right.popover("Menu", icon=":material/menu:", key="menu")
+menu_top = menu.container()
+with menu.expander("Risk settings", icon=":material/tune:"):
     s = {
         "account": st.number_input("Account size ($)", 100.0, value=saved["account"], step=500.0),
         "risk_pct": st.number_input("Risk per trade (%)", 0.1, 10.0, saved["risk_pct"], 0.1),
@@ -134,6 +138,7 @@ with st.sidebar:
         else:
             keep = {k: v for k, v in st.query_params.items() if k not in rules.DEFAULTS}
             st.query_params.from_dict(keep | {k: v for k, v in s.items() if v != rules.DEFAULTS[k]})
+with st.sidebar:
     st.header("Your watchlist")
     if "watchlist" not in st.session_state:
         st.session_state.watchlist = (
@@ -332,9 +337,7 @@ def delete_account():
 
 
 m = market.load()
-if accounts.configured():
-    right.html(f"<span class='who'>{escape(user['email']) if user else 'Guest'}</span>")
-with right.popover("Menu", icon=":material/menu:"):
+with menu_top:
     if user:
         st.caption(f"Signed in as {user['email']}")
         if st.button("Sign out", icon=":material/logout:", width="stretch"):
@@ -349,7 +352,8 @@ with right.popover("Menu", icon=":material/menu:"):
     if P:
         st.download_button("Download today's list", report.table(P).to_csv(index=False), f"watchlist-{dt.date.today()}.csv", "text/csv",
                            icon=":material/download:", width="stretch")
-    st.caption("Risk settings and your watchlist are in the sidebar. Open it with the arrow at the top left.")
+with menu:
+    st.caption("Your watchlist is in the sidebar. Open it with the arrow at the top left.")
     st.markdown("**Data sources**")
     for name, (ok, when) in sorted(info.status.items()):
         st.caption(f"{':material/check_circle:' if ok else ':material/error:'} {name}: {'working' if ok else 'not answering'}, "

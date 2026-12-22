@@ -152,5 +152,5 @@ FORMULAS = [
     ("Volatility", "the volatility at which Black-Scholes matches the premium", "solved with options-strategy-advisor's pricer"),
     ("Chance of buying", "N(−d2) from Black-Scholes", "chance the price ends below the strike at expiry"),
     ("Chance called away", "N(d2) from Black-Scholes", "chance the price ends above the strike at expiry"),
-    ("Fits your limits", "cash held (put) or 100 shares (call) ≤ account × max position %", "from your sidebar settings"),
+    ("Fits your limits", "cash held (put) or 100 shares (call) ≤ account × max position %", "from your risk settings"),
 ]
