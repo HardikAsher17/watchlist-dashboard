@@ -9,8 +9,8 @@ TAX_RATE = 22        # % federal rate used for the tax example
 LOSS_LIMIT = 3000    # most net loss that can offset ordinary income in one year
 # 170 S&P 500 members that joined before 2007, checked weekly from October 2006 to September 2026, default settings,
 # price change over the next 63 trading days. Companies that later left the index are missing.
-RECORD = ("SELL limits your risk; it doesn't predict a fall. In a 2006–2026 test of 170 large stocks, 15% were down 10% or more "
-          "three months after this rule said SELL, against 14% when it didn't. 29% were up 10% or more, against 23%. "
+RECORD = ("SELL limits your risk; it doesn't predict a fall. In a 2006–2026 test of 170 large stocks, 6% were down 20% or more three "
+          "months after dropping below their 200-day average, against 3% of those above it. But 30% were up 10% or more, against 23%. "
           "The test leaves out companies that dropped out of the S&P 500, so the real risk is higher, especially for small companies.")
 
 
@@ -38,21 +38,22 @@ def holding(df, live, L, s):
     """(verdict, reason, trailing stop) for a stock you own. Your cost isn't used: it doesn't change what the stock does next."""
     row = df.iloc[-1]
     trail = float(df.Close.iloc[-TRAIL_DAYS:].max() - s["atr_mult"] * row.ATR)
-    if live < trail:
-        return "SELL", f"the price is below its trailing stop of ${trail:,.2f}", trail
-    if live < row.SMA50 and live < row.SMA200:
-        return "SELL", f"the price is below both its 50-day (${row.SMA50:,.2f}) and 200-day (${row.SMA200:,.2f}) averages", trail
+    if live < row.SMA200:
+        return "SELL", f"the price is below its 200-day average of ${row.SMA200:,.2f}", trail
     if L and live >= L["sell"]:
         return "TRIM", f"the price has reached the sell limit of ${L['sell']:,.2f}, so consider selling part", trail
-    return "HOLD", f"the price is above its trailing stop. Sell if it falls below ${trail:,.2f}", trail
+    if live < trail:
+        return "HOLD", (f"the price is still above its 200-day average of ${row.SMA200:,.2f}. Warning: it has fallen below its trailing "
+                        f"stop of ${trail:,.2f}, so watch it closely"), trail
+    return "HOLD", f"the price is above its 200-day average. Sell if it falls below ${row.SMA200:,.2f}", trail
 
 
 def holding_formulas(df, live, L, s, trail):
     row, top = df.iloc[-1], df.Close.iloc[-TRAIL_DAYS:].max()
-    out = [("Trailing stop", f"${trail:,.2f}", f"highest close of the last {TRAIL_DAYS} days − ATR multiple × ATR",
+    out = [("Trailing stop", f"${trail:,.2f}", f"warning below this: highest close of the last {TRAIL_DAYS} days − ATR multiple × ATR",
             f"{top:,.2f} − {s['atr_mult']:g} × {row.ATR:.2f}"),
-           ("50-day average", f"${row.SMA50:,.2f}", "SELL if the price is below this and the 200-day average", f"price now {live:,.2f}"),
-           ("200-day average", f"${row.SMA200:,.2f}", "SELL if the price is below this and the 50-day average", f"price now {live:,.2f}")]
+           ("50-day average", f"${row.SMA50:,.2f}", "for reference; not used in the verdict", f"price now {live:,.2f}"),
+           ("200-day average", f"${row.SMA200:,.2f}", "SELL if the price is below this", f"price now {live:,.2f}")]
     if L:
         out.append(("Sell limit", f"${L['sell']:,.2f}", "TRIM at or above this: buy limit + reward/risk × (buy limit − stop)",
                     f"{L['buy']:,.2f} + {s['reward_risk']:g} × {L['buy'] - L['stop']:,.2f}"))

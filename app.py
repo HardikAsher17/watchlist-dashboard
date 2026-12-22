@@ -378,7 +378,8 @@ def search():
     st.subheader(f"{f['name'] or t} ({t})")
     if cost:
         verdict, why, trail = advice.holding(df, live, L, s)
-        {"SELL": st.error, "TRIM": st.warning, "HOLD": st.success}[verdict](f"**{verdict}**: {why}.".replace("$", "\\$"))
+        box = {"SELL": st.error, "TRIM": st.warning}.get(verdict) or (st.warning if live < trail else st.success)
+        box(f"**{verdict}**: {why}.".replace("$", "\\$"))
         gain = f"{(live / cost - 1) * 100:+.1f}%"
         if shares:
             gain = f"{'-' if live < cost else '+'}${abs(live - cost) * shares:,.0f} ({gain})"

@@ -64,14 +64,13 @@ def test_expiry_ends_before_results():
 def test_holding_verdicts():
     import advice
     df = rules.indicators(prices())
-    row, L = df.iloc[-1], rules.levels(df.iloc[-1], S)
-    trail = df.Close.iloc[-20:].max() - 2 * row.ATR
-    assert advice.holding(df, trail - 0.01, L, S)[0] == "SELL"
-    top = max(L["sell"], trail, row.SMA50, row.SMA200)
-    assert advice.holding(df, top + 0.01, L, S)[0] == "TRIM"
-    assert advice.holding(df, top + 0.01, {**L, "sell": top + 1}, S)[0] == "HOLD"
-    low = df.assign(SMA50=1e6, SMA200=1e6)
-    assert advice.holding(low, trail + 0.01, L, S)[0] == "SELL"
+    L = rules.levels(df.iloc[-1], S)
+    trail = advice.holding(df, 1, L, S)[2]
+    at = lambda live, avg, sell=1e6: advice.holding(df.assign(SMA200=avg), live, {**L, "sell": sell}, S)
+    assert at(99, 100)[0] == "SELL" and at(99, 100, sell=98)[0] == "SELL"
+    assert at(trail + 1, trail - 5)[0] == "HOLD" and "Warning" not in at(trail + 1, trail - 5)[1]
+    assert at(trail - 1, trail - 5)[0] == "HOLD" and "Warning" in at(trail - 1, trail - 5)[1]
+    assert at(trail + 1, trail - 5, sell=trail)[0] == "TRIM"
 
 
 def test_buy_checks_block_on_each_rule():
