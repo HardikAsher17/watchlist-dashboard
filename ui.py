@@ -116,6 +116,20 @@ h1 {font-size: clamp(1.7rem, 1.2rem + 1.8vw, 2.6rem) !important; padding: 0 !imp
 .range i {position: absolute; top: -4px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: var(--w-accent);
   border: 3px solid var(--w-surface); box-sizing: border-box}
 
+/* an arrow that lists the tabs. watch_scroll() marks the page once the tab bar is out of sight, and it slides in from the left of the logo. */
+[data-testid=stLayoutWrapper]:has(> .st-key-scripts) {display: none}
+.st-key-barleft {flex-wrap: nowrap !important; gap: 0 !important}
+[data-testid=stLayoutWrapper]:has(> .st-key-jump) {flex: none; width: 0 !important; min-width: 0 !important; overflow: hidden; visibility: hidden; opacity: 0; transform: translateX(-24px);
+  transition: width .22s ease, opacity .18s ease, transform .22s ease, visibility .22s}
+html[data-tabs-hidden] [data-testid=stLayoutWrapper]:has(> .st-key-jump) {width: 46px !important; visibility: visible; opacity: 1; transform: none}
+.st-key-jump {width: 44px !important}
+.st-key-jump button[data-testid=stPopoverButton] {width: 40px; height: 44px; min-height: 44px; min-width: 0; padding: 0; justify-content: center;
+  border: 0 !important; background: none !important; box-shadow: none !important}
+.st-key-jump button[data-testid=stPopoverButton]:hover {color: var(--w-accent)}
+.st-key-jump button[data-testid=stPopoverButton]:focus-visible {outline: 2px solid var(--w-accent) !important; outline-offset: -2px; border-radius: 10px}
+.st-key-jump button[data-testid=stPopoverButton] p {position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0}
+.st-key-jump button[data-testid=stPopoverButton] [data-testid=stIconMaterial] {font-size: 1.8rem; margin: 0}
+.st-key-jump button[data-testid=stPopoverButton] > div > :last-child:not(:first-child), .st-key-jump button[data-testid=stPopoverButton] > :last-child:not(:first-child) {display: none}
 [class*="st-key-narrow_"] {display: none}
 @media (max-width: 768px) {
   [class*="st-key-wide_"] {display: none}
@@ -128,7 +142,7 @@ h1 {font-size: clamp(1.7rem, 1.2rem + 1.8vw, 2.6rem) !important; padding: 0 !imp
   .tile {padding: 12px 14px}
   .tile .v {font-size: 1.2rem}
 }
-@media (prefers-reduced-motion: reduce) {.st-key-home button::before {transition: none} [class*="st-key-card_"] {transition: none} [class*="st-key-card_"]:hover {transform: none}}
+@media (prefers-reduced-motion: reduce) {[data-testid=stLayoutWrapper]:has(> .st-key-jump) {transition: none} .st-key-home button::before {transition: none} [class*="st-key-card_"] {transition: none} [class*="st-key-card_"]:hover {transform: none}}
 </style>"""
 
 
@@ -190,3 +204,29 @@ def watch_card(r):
             f"<div class='nums'><div><span>Buy limit</span>{money(r['Buy limit'])}</div><div><span>Stop</span>{money(r['Stop'])}</div>"
             f"<div><span>Sell limit</span>{money(r['Sell limit'])}</div></div>"
             f"<div class='more' style='margin-top:8px'>{'' if yes else 'Not in today’s list: '}{escape(r['Why'] if yes else r['Why'][0].lower() + r['Why'][1:])}</div></div>")
+
+
+def contract_card(r):
+    money = lambda m: f"${m / 1000:,.1f}B" if abs(m) >= 1000 else f"${m:,.0f}M"
+    pct = lambda v: "n/a" if v is None or v != v else f"{v:.1f}%"  # v != v: a blank in the table
+    tag = "<div class='tag' style='background:var(--w-accent);color:var(--w-on)'>Candidate</div>" if r["Candidate"] else ""
+    return (f"<div class='card'><div class='top'><div>{escape(r['Ticker'])}</div>{tag}</div><div class='more'>{escape(r['Company'])}</div>"
+            f"<div class='nums'><div><span>Latest year</span>{money(r['Latest year ($M)'])}</div><div><span>Prior year</span>{money(r['Prior year ($M)'])}</div>"
+            f"<div><span>Of revenue</span>{pct(r['Contracts / revenue'])}</div><div><span>Growth</span>{pct(r['Growth / revenue'])}</div></div></div>")
+
+
+def scroll_to_tabs(n):
+    """Start a newly opened tab at its top. n makes each one different, so it runs every time.
+
+    The new tab may still be too short to scroll that far, so it tries for up to 3 seconds and stops if you scroll yourself."""
+    return (f"<script>/* {n} */ (() => {{const m = document.querySelector('[data-testid=stMain]'); if (!m) return; let tries = 30;"
+            "const stop = () => {clearInterval(timer)}, go = () => {const t = document.querySelector('.stTabs [role=tablist]'); if (!tries--) return stop(); if (!t) return;"
+            "const y = m.scrollTop + t.getBoundingClientRect().top - 72; m.scrollTop = y; if (tries < 20 && Math.abs(m.scrollTop - y) < 2) stop()};"
+            "const timer = setInterval(go, 100); ['wheel', 'touchstart', 'keydown'].forEach(e => m.addEventListener(e, stop, {once: true, passive: true})); go()})()</script>")
+
+
+def watch_scroll():
+    """Mark the page while the tab bar is out of sight, so the styles can show the arrow in the header."""
+    return ("<script>(() => {if (window.watchingTabs) return; window.watchingTabs = true; const f = () => {const t = document.querySelector('.stTabs [role=tablist]');"
+            "document.documentElement.toggleAttribute('data-tabs-hidden', !!t && t.getBoundingClientRect().bottom < 62)};"
+            "document.addEventListener('scroll', f, true); window.addEventListener('resize', f); setInterval(f, 500)})()</script>")

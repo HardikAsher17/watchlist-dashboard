@@ -59,8 +59,21 @@ def go_home():
     st.session_state.tab = TABS[0]
 
 
+def jump_to(name):
+    st.session_state.tab = name
+    st.session_state.jumps = st.session_state.get("jumps", 0) + 1  # a new key below, so the list closes
+    st.session_state.to_top = True
+
+
 bar = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", key="topbar")
-bar.button("Analyst**IQ**", key="home", on_click=go_home)
+left = bar.container(horizontal=True, vertical_alignment="center", width="content", key="barleft")
+# An arrow that lists the tabs. It slides in from the left of the logo once the tab bar has scrolled away.
+with left.container(key="jump", width="content"):
+    with st.popover("Switch tab", icon=":material/keyboard_arrow_down:", key=f"jumplist_{st.session_state.get('jumps', 0)}"):
+        for i, name in enumerate(TABS):
+            st.button(name, key=f"jumpto_{i}", width="stretch", on_click=jump_to, args=(name,),
+                      type="primary" if name == st.session_state.get("tab", TABS[0]) else "secondary")
+left.button("Analyst**IQ**", key="home", on_click=go_home)
 right = bar.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center", width="content")
 local = (st.context.headers.get("Host") or "localhost").split(":")[0] in ("localhost", "127.0.0.1")
 for k in ("t", "cost", "shares"):  # older links kept the search here; a refresh now clears it
@@ -241,6 +254,7 @@ def open_search(t):
     """Show a stock in Search. If you own it, fill in your shares and average cost."""
     v, lots = st.session_state.visit, [x for x in own["lots"] if x["Ticker"] == t]
     st.session_state.tab, st.session_state[f"search_{v}"] = "Search", label(t)
+    st.session_state.to_top = True
     if lots:
         n = sum(x["Shares"] for x in lots)
         st.session_state[f"shares_{t}_{v}"] = n
@@ -406,6 +420,10 @@ if updating:
     show_new_data(data_version)
 elif not market.current():
     st.warning(f"The market data is from {m['date'] if m else 'an unknown date'} and couldn't be updated. The page tries again every hour.")
+with st.container(key="scripts"):  # takes no space
+    st.html(ui.watch_scroll(), unsafe_allow_javascript=True)
+    if st.session_state.pop("to_top", False):
+        st.html(ui.scroll_to_tabs(time.time()), unsafe_allow_javascript=True)
 today, watch, hold, find, opts, record, gov = st.tabs(TABS, key="tab", on_change="rerun")
 if find.open:
     st.query_params["tab"] = "search"
@@ -820,8 +838,11 @@ with gov:
         if only:
             g = g[g.Candidate]
         st.caption(f"Showing {len(g)} companies.")
-        st.dataframe(g, hide_index=True, width="stretch", column_config={**PCT, **{c: st.column_config.NumberColumn(format="%,.0f")
-                     for c in ("Latest year ($M)", "Prior year ($M)")}})
+        with st.container(key="wide_gov"):
+            st.dataframe(g, hide_index=True, width="stretch", column_config={**PCT, **{c: st.column_config.NumberColumn(format="%,.0f")
+                         for c in ("Latest year ($M)", "Prior year ($M)")}})
+        with st.container(key="narrow_gov"):
+            st.html("".join(ui.contract_card(r) for r in g.to_dict("records")) or "<p>No companies match.</p>")
 
 
 check_news = st.cache_data(ttl=REFRESH, show_spinner="Checking the news")(newscheck.check)
