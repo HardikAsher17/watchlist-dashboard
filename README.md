@@ -36,3 +36,13 @@ The app shows its last saved data at once and refreshes it in the background, at
 `skills/` contains MIT-licensed code by TraderMonty and Jake Schincariol. See `skills/licenses`.
 
 The Search tab checks news first (`newscheck.py`: Yahoo headlines and the company's SEC 8-K filings), then past performance, then the price rules. It matches words in headlines, so read the stories before acting.
+
+## Accounts
+
+Signing in with Google saves a person's holdings and watchlist in a Postgres database, so they appear on any device. Until it's set up, the sign-in button stays hidden and the app works as before.
+
+1. **Database:** create a free project at neon.com and copy its connection string.
+2. **Google:** in the Google Cloud console, open Google Auth Platform, create a client of type "Web application", and add `https://claude-stock.streamlit.app/oauth2callback` as an authorized redirect URI (and `http://localhost:8501/oauth2callback` to use it on your computer).
+3. **Secrets:** fill in `.streamlit/secrets.example.toml` and paste it into the hosted app under Settings > Secrets.
+
+The app creates its own table. Each row is found by a hash of the Google account number; no names or emails are stored.

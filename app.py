@@ -26,6 +26,7 @@ with import_lock():
     if any(getattr(sys.modules[n], "file_time", None) != t for n, t in OWN.items() if n in sys.modules):
         for n in OWN:
             sys.modules.pop(n, None)
+    import accounts
     import advice
     import background
     import contracts
@@ -37,6 +38,7 @@ with import_lock():
     import report
     import rules
     import statement
+    import symbols
     import track
     import ui
     for n, t in OWN.items():
@@ -52,6 +54,41 @@ local = (st.context.headers.get("Host") or "localhost").split(":")[0] in ("local
 saved = rules.load_settings()
 if not local:
     saved = {**rules.DEFAULTS, **{k: float(v) for k, v in st.query_params.items() if k in rules.DEFAULTS}}
+for k in ("t", "cost", "shares"):  # older links kept the search here; a refresh now clears it
+    st.query_params.pop(k, None)
+
+if st.session_state.pop("reload_account", False):
+    for k in ("account", "own", "watchlist", "watchlist_saved", "lots_start"):
+        st.session_state.pop(k, None)
+    st.session_state.lots_version = st.session_state.get("lots_version", 0) + 1
+user = accounts.user()
+if user and "account" not in st.session_state:
+    try:
+        with st.spinner("Loading your saved stocks"):
+            st.session_state.account = accounts.load(user["id"])
+    except accounts.Unavailable:
+        st.session_state.account = None
+account = st.session_state.get("account") if user else None
+# Where changes are saved: the signed-in account, a file on your own computer, or nowhere (this browser session only).
+place = "account" if account else "session" if user or not local else "file"
+
+
+def save_account(**parts):
+    """Save some of the signed-in person's data. If another tab or device saved first, load theirs instead of overwriting it."""
+    data, version = st.session_state.account
+    try:
+        new = accounts.save(user["id"], {**data, **parts}, version)
+    except accounts.Unavailable:
+        st.toast("That change couldn't be saved. Try again in a minute.", icon=":material/error:")
+        return False
+    if new is None:
+        st.session_state.reload_account = True
+        st.session_state.note = "Your stocks were changed in another tab or on another device, so the latest version was loaded. Make your last change again."
+        st.rerun()
+    st.session_state.account = ({**data, **parts}, new)
+    return True
+
+
 with st.sidebar:
     st.header("Your risk settings")
     s = {
@@ -68,24 +105,29 @@ with st.sidebar:
         if local:
             rules.save_settings(s)
         else:
-            keep = {k: v for k, v in st.query_params.items() if k not in rules.DEFAULTS}  # the Search tab's entries
+            keep = {k: v for k, v in st.query_params.items() if k not in rules.DEFAULTS}
             st.query_params.from_dict(keep | {k: v for k, v in s.items() if v != rules.DEFAULTS[k]})
     st.header("Your watchlist")
     if "watchlist" not in st.session_state:
-        st.session_state.watchlist = rules.load_watchlist() if local or "w" not in st.query_params else [
-            t for t in map(rules.ticker, st.query_params["w"].split(",")) if t]
+        st.session_state.watchlist = (
+            account[0]["watchlist"] if account and "watchlist" in account[0] else rules.load_watchlist() if local or "w" not in st.query_params
+            else [t for t in map(rules.ticker, st.query_params["w"].split(",")) if t])
     typed = st.multiselect("Tickers", st.session_state.watchlist, key="watchlist", accept_new_options=True, label_visibility="collapsed",
                            placeholder="Type a ticker, then Enter")
     wl = list(dict.fromkeys(filter(None, map(rules.ticker, typed))))
     if len(typed) != len(wl):
         st.caption("Skipped repeats and anything that isn't a US ticker.")
     # Save only what was changed here, so an older browser tab can't overwrite newer changes.
-    if local and wl != st.session_state.setdefault("watchlist_saved", wl):
-        rules.save_data("watchlist.json", wl)
-        st.session_state.watchlist_saved = wl
-    elif not local and wl != (st.query_params["w"].split(",") if "w" in st.query_params else rules.load_watchlist()):
+    if place != "session" and wl != st.session_state.setdefault("watchlist_saved", wl):
+        if place == "file" or save_account(watchlist=wl):
+            if local:  # the daily report reads this file
+                rules.save_data("watchlist.json", wl)
+            st.session_state.watchlist_saved = wl
+    elif place == "session" and not local and wl != (st.query_params["w"].split(",") if "w" in st.query_params else rules.load_watchlist()):
         st.query_params["w"] = ",".join(wl)
-    st.caption("These are checked first for Today's 10." + ("" if local else " Bookmark this page to keep your settings and watchlist."))
+    st.caption("These are checked first for Today's 10." + {
+        "file": "", "account": " Saved to your account." + ("" if local else " Bookmark this page to keep your risk settings."),
+        "session": " Bookmark this page to keep your settings and watchlist."}[place])
 
 
 background.start_if_old()
@@ -114,11 +156,11 @@ def show_new_data(version):
 
 auto_refresh()
 updating, data_version = background.running(), background.version()
-# On your own computer holdings are saved to a file git ignores. On a hosted copy they stay in this browser session only.
 if "own" not in st.session_state:
-    st.session_state.own = holdings.load() if local else {"lots": [], "gains": 0.0, "rate": 22}
+    empty = {"lots": [], "gains": 0.0, "rate": 22}
+    st.session_state.own = holdings.load() if place == "file" else {**empty, **account[0].get("holdings", {})} if account else empty
 own = st.session_state.own
-if local and holdings.load()["lots"] != own["lots"]:  # changed in another browser tab
+if place == "file" and holdings.load()["lots"] != own["lots"]:  # changed in another browser tab
     own.update(holdings.load())
     st.session_state.lots_start = holdings.frame(own["lots"])
     st.session_state.lots_version = st.session_state.get("lots_version", 0) + 1
@@ -243,10 +285,37 @@ def backtest_tables(b):
         st.dataframe(b["log"], hide_index=True, width="stretch")
 
 
+def sign_in(key):
+    if st.button("Sign in with Google", icon=":material/login:", key=f"login_{key}", type="primary"):
+        st.login()
+    st.caption("Your first sign-in creates your account. Google checks your password; this app never sees it. Only your holdings and watchlist "
+               "are saved, without your name or email.")
+
+
+@st.dialog("Delete your saved data?")
+def delete_account():
+    st.write("This deletes the holdings and watchlist saved in your account. It can't be undone. Your Google account isn't affected.")
+    if st.button("Delete my saved data", type="primary"):
+        try:
+            accounts.delete(user["id"])
+        except accounts.Unavailable:
+            st.error("The database didn't answer, so nothing was deleted. Try again in a minute.")
+            return
+        st.logout()
+
+
 m = market.load()
 head = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center", key="head")
 head.title("Stocks to buy on a limit")
 with head.popover("Menu", icon=":material/menu:"):
+    if user:
+        st.caption(f"Signed in as {user['email']}")
+        if st.button("Sign out", icon=":material/logout:", width="stretch"):
+            st.logout()
+        if account and st.button("Delete my saved data", icon=":material/delete:", width="stretch"):
+            delete_account()
+    elif accounts.configured():
+        sign_in("menu")
     if st.button("Refresh prices", icon=":material/refresh:", width="stretch"):
         fetch.clear()
         st.rerun()
@@ -260,6 +329,13 @@ with head.popover("Menu", icon=":material/menu:"):
                    f"{when.astimezone(ZoneInfo(st.context.timezone or 'America/New_York')):%-I:%M %p}")
     if not all(ok for ok, _ in info.status.values()):
         st.caption("Results dates and company details use backups or the last saved copy when a source fails. Headlines and option prices have no backup.")
+if "note" in st.session_state:
+    st.info(st.session_state.pop("note"))
+if user and not account:
+    st.error("Your saved stocks couldn't be loaded. They haven't been changed. Anything you add now won't be saved.")
+    if st.button("Try again"):
+        st.session_state.reload_account = True
+        st.rerun()
 if m:
     st.html(ui.tiles([
         ("Market check", m["verdict"].capitalize(), f"{m['confidence']} confidence, {m['date']}"),
@@ -270,8 +346,8 @@ if m:
 st.caption(f"Updated {dt.datetime.now(ZoneInfo(st.context.timezone or 'America/New_York')):%-I:%M %p}, refreshes every 15 minutes. "
            f"Levels use closes through {max(p.index[-1] for p in prices.values()):%B %-d, %Y}.")
 TABS = ["Today's 10", "My holdings", "Search", "Ticker detail", "Options", "Track record", "Government contracts"]
-# A saved link with a ticker opens on Search. Decided once, or the tab would jump while you use the page.
-first = st.session_state.setdefault("first_tab", "Search" if "t" in st.query_params else TABS[0])
+# Refreshing on the Search tab comes back to Search. Decided once, or the tab would jump while you use the page.
+first = st.session_state.setdefault("first_tab", "Search" if st.query_params.get("tab") == "search" else TABS[0])
 if updating:
     st.info(f"Showing saved market data from {m['date'] if m else 'earlier'} while new data loads. Prices are current. This page updates itself.",
             icon=":material/sync:")
@@ -279,6 +355,10 @@ if updating:
 elif not market.current():
     st.warning(f"The market data is from {m['date'] if m else 'an unknown date'} and couldn't be updated. The page tries again every hour.")
 today, hold, find, detail, opts, record, gov = st.tabs(TABS, default=first, key="tab", on_change="rerun")
+if find.open:
+    st.query_params["tab"] = "search"
+else:
+    st.query_params.pop("tab", None)
 st.caption(report.NOTE)  # below every tab
 
 with today:
@@ -386,13 +466,15 @@ with opts:
         st.dataframe(pd.DataFrame(options.FORMULAS, columns=["Number", "Formula", "Note"]), hide_index=True, width="stretch")
 
 def set_lots(lots, reset=False):
-    if local:
+    if place == "file":
         own.update(holdings.load())
+    if place == "account" and not save_account(holdings={**own, "lots": lots}):
+        return
     own["lots"] = lots
     if reset:  # start the table again from these rows
         st.session_state.lots_start = holdings.frame(lots)
         st.session_state.lots_version = st.session_state.get("lots_version", 0) + 1
-    if local:
+    if place == "file":
         holdings.save(own)
 
 
@@ -458,6 +540,15 @@ def my_holdings():
     if "lots_start" not in st.session_state:
         st.session_state.lots_start = holdings.frame(own["lots"])
     lots = own["lots"]
+    if accounts.configured() and not user:
+        with st.container(border=True):
+            st.write("**Sign in to save your holdings and watchlist** and see them on any device.")
+            sign_in("holdings")
+    if account and local and account[1] == 0 and holdings.load()["lots"]:
+        if st.button(f"Copy the {len(holdings.load()['lots'])} purchases saved on this computer into your account", icon=":material/upload:"):
+            if save_account(holdings=holdings.load(), watchlist=wl):
+                st.session_state.reload_account = True
+                st.rerun()
     if lots:
         R = holdings.review(lots, prices, s)
         gone = [t for t in mine if t not in prices]
@@ -468,7 +559,7 @@ def my_holdings():
             taxable = R[R.Taxable & (R["Gain or loss"] < 0)]
             loss, selling = -taxable["Gain or loss"].sum(), -taxable[taxable.Verdict == "SELL"]["Gain or loss"].sum()
             money = lambda v: f"{'-' if v < 0 else ''}${abs(v):,.0f}"
-            st.html(ui.tiles([("Worth now", money(worth), f"{len(R)} purchases, {R.Ticker.nunique()} stocks"),
+            st.html(ui.tiles([("Worth now", money(worth), f"{len(R)} purchase{'s' * (len(R) != 1)}, {R.Ticker.nunique()} stock{'s' * (R.Ticker.nunique() != 1)}"),
                               ("Total gain or loss", money(gain), f"{gain / (worth - gain) * 100:+.1f}% on what you paid"),
                               ("Tax losses you could take", money(loss), f"{money(selling)} of it is in stocks marked SELL"),
                               ("Marked SELL", str(R[R.Verdict == "SELL"].Ticker.nunique()), "stocks below their 200-day average")]))
@@ -490,8 +581,11 @@ def my_holdings():
                 own["gains"] = a.number_input("Gains you've already taken this year ($, negative for a loss)", value=float(own["gains"]), step=100.0, key="gains")
                 rates = [10, 12, 22, 24, 32, 35, 37]
                 own["rate"] = b.selectbox("Your federal tax bracket (%)", rates, index=rates.index(own["rate"]), key="rate")
-                if local and (own["gains"], own["rate"]) != before:
-                    holdings.save({**holdings.load(), "gains": own["gains"], "rate": own["rate"]})
+                if (own["gains"], own["rate"]) != before:
+                    if place == "account":
+                        save_account(holdings=dict(own))
+                    elif place == "file":
+                        holdings.save({**holdings.load(), "gains": own["gains"], "rate": own["rate"]})
                 u, year = holdings.tax_use(loss, own["gains"], own["rate"]), dt.date.today().year
                 st.html(ui.tiles([("Cancels out gains", money(u["offset"]), "you'd owe no tax on these gains"),
                                   ("Comes off other income", money(u["other"]), f"at most ${advice.LOSS_LIMIT:,} a year"),
@@ -542,8 +636,10 @@ def my_holdings():
                 set_lots(got, reset=True)
                 st.rerun()
             st.error(f"That file needs these columns: {', '.join(holdings.COLUMNS)}.")
-    st.caption("Saved only on this computer, in a file that is never sent to GitHub." if local else
-               "Not saved: your holdings disappear when you close this page. Download the file to load it again next time.")
+    st.caption({"file": "Saved only on this computer, in a file that is never sent to GitHub.",
+                "account": "Saved to your account, in the app's private database. It's never sent to GitHub.",
+                "session": "Not saved: your holdings disappear when you close this page. "
+                           + ("Sign in to save them." if accounts.configured() and not user else "Download the file to load it again next time.")}[place])
 
 
 with hold:
@@ -608,10 +704,17 @@ with gov:
                      for c in ("Latest year ($M)", "Prior year ($M)")}})
 
 
+def label(t):
+    return f"{t} · {NAMES[t]}" if t in NAMES else t
+
+
 def use_pick():
-    st.session_state.search = st.session_state.pick
+    st.session_state.search = label(st.session_state.pick)
 
 
+NAMES = st.cache_data(ttl=86400, show_spinner=False)(symbols.load)()
+# Each stock is listed by ticker and again by name. Matching from the start of the text puts an exact ticker first: "F" finds Ford.
+LABELS = symbols.labels(NAMES)
 check_news = st.cache_data(ttl=REFRESH, show_spinner="Checking the news")(newscheck.check)
 
 
@@ -655,34 +758,21 @@ def show_history(h):
 
 
 def search():
-    q = st.query_params
-    a, b, c = st.columns(3)
-    # The link only fills each box the first time. Passing it as the default would reset the box after every edit.
-    st.session_state.setdefault("search", q.get("t", ""))
-    t = a.text_input("Ticker", key="search", placeholder="For example, AAPL").strip().upper().replace(".", "-")
+    # The search lives only in this page, so refreshing the browser clears it.
+    a, b, c = st.columns([2, 1, 1])
+    typed = a.selectbox("Ticker or company", list(LABELS), index=None, key="search", accept_new_options=True, filter_mode="prefix", placeholder="Start typing, such as AAPL or Apple")
+    t = LABELS.get(typed) or symbols.find(typed or "", NAMES)
     if not t:
-        st.write("Type any US ticker to see BUY or WAIT. If you own it, add what you paid to see HOLD, TRIM or SELL.")
+        st.write("Pick any US stock to see BUY or WAIT. If you own it, add what you paid to see HOLD, TRIM or SELL.")
         if P:
             st.pills("Or pick one from today's list", list(P), key="pick", on_change=use_pick)
         return
     if not re.fullmatch(r"[A-Z][A-Z0-9-]{0,9}", t):
-        st.error("That isn't a US ticker. Use the symbol, such as AAPL, not the company name.")
+        st.error("No match. Pick a stock from the list, or type its symbol, such as AAPL.")
         return
 
-    def linked(k):  # what the link says you paid belongs to one ticker only
-        try:
-            return max(float(q[k]), 0.0001) if q.get("t") == t and k in q else None
-        except ValueError:
-            return None
-    for k in ("cost", "shares"):
-        st.session_state.setdefault(f"{k}_{t}", linked(k))
-    cost = b.number_input("What you paid per share ($), if you own it", 0.0001, value=None, format="%.2f", key=f"cost_{t}")
-    shares = c.number_input("Shares you own (optional)", 0.0001, value=None, format="%g", key=f"shares_{t}")
-    for k, v in (("t", t), ("cost", cost), ("shares", shares)):
-        if v is None:
-            q.pop(k, None)
-        elif q.get(k) != str(v):
-            q[k] = str(v)
+    cost = b.number_input("You paid per share ($)", 0.0001, help="Only if you own it.", value=None, format="%.2f", key=f"cost_{t}")
+    shares = c.number_input("Shares you own", 0.0001, help="Optional.", value=None, format="%g", key=f"shares_{t}")
 
     got = fetch([track.FUND] if t in prices else [track.FUND, t])
     df, fund = prices.get(t, got.get(t)), got.get(track.FUND)
@@ -711,8 +801,8 @@ def search():
         note = advice.tax_note(cost, live, shares)
         if note:
             st.info(note.replace("$", "\\$"))
-        st.caption("What you paid doesn't change the verdict, only your gain or loss and the tax note. It's kept in this page's link, "
-                   "not in a file, so remove it before you share the link.")
+        st.caption("What you paid doesn't change the verdict, only your gain or loss and the tax note. It isn't saved: "
+                   "refreshing the page clears it. To keep it, add the stock in My holdings.")
         chart(df, [("You paid", cost), ("Trailing stop", trail)] + ([("Sell limit", L["sell"])] if L else []), f"search_{t}")
         formula_table(advice.holding_formulas(df, live, L, s, trail))
         return

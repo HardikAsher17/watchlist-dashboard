@@ -300,3 +300,24 @@ def test_past_performance():
     young = a.iloc[-220:]
     young.attrs["live"] = 1.0
     assert advice.history(young, None)["year"] is None
+
+
+def test_symbol_search():
+    import symbols
+    text = """Symbol|Security Name|Market Category|Test Issue|Financial Status|Round Lot Size|ETF|NextShares
+AAPL|Apple Inc. - Common Stock|Q|N|N|100|N|N
+ACHRW|Archer Aviation Inc. - Warrants|Q|N|N|100|N|N
+ZTEST|Test Stock|Q|Y|N|100|N|N
+APLE|Apple Hospitality REIT, Inc. Common Shares|Q|N|N|100|N|N
+F|Ford Motor Company Common Stock|Q|N|N|100|N|N
+File Creation Time: 1222202612:00|||||||"""
+    names = symbols.parse(text, 6, 3)
+    assert names == {"AAPL": "Apple Inc.", "APLE": "Apple Hospitality REIT, Inc.", "F": "Ford Motor Company"}
+    found = symbols.labels(names)
+    assert found["F · Ford Motor Company"] == found["Ford Motor Company · F"] == "F"
+    assert symbols.find("f", names) == "F" and symbols.find("apple", names) == "AAPL" and symbols.find("brk.b", names) == "BRK-B"
+
+
+def test_accounts_off_without_secrets():
+    import accounts
+    assert not accounts.configured() and accounts.user() is None
