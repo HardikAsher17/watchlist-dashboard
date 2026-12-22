@@ -51,7 +51,9 @@ h1 {font-size: clamp(1.7rem, 1.2rem + 1.8vw, 2.6rem) !important; padding: 0 !imp
 .st-key-topbar, .footer {background: var(--w-bar); box-shadow: 0 0 0 100vmax var(--w-bar); clip-path: inset(0 -100vmax)}
 [data-testid=stLayoutWrapper]:has(> .st-key-topbar) {flex: none}
 .st-key-topbar {height: 3.75rem; min-height: 3.75rem; box-sizing: border-box; flex-wrap: nowrap !important; align-items: center !important; padding-right: 2.6rem}
-.st-key-topbar::after, .footer::before {content: ""; position: absolute; left: -100vmax; right: -100vmax; height: 1px; background: var(--w-line)}
+.st-key-topbar::after, .footer::before {content: ""; position: absolute; left: 0; right: 0; height: 1px;
+  border-image: linear-gradient(var(--w-line), var(--w-line)) fill 0 / 0 / 0 100vmax} /* drawn past the edges without making the page wider */
+[data-testid=stStatusWidget] {display: none} /* it covered the menu button; spinners already show loading */
 .st-key-topbar::after {bottom: 0}
 .footer::before {top: 0}
 .stApp:has([data-testid=stExpandSidebarButton]) .st-key-topbar {padding-left: 2.4rem}
